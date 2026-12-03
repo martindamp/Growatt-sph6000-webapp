@@ -84,21 +84,26 @@
       <p id="live-note" class="muted small"></p>
     </section>
 
-    <!-- Prices -->
+    <!-- Plan -->
     <section class="card">
-      <h2>Spotpris og plan</h2>
-      <p class="muted small" id="price-sub">Spotpris pr. time, ekskl. afgifter, nettarif og moms.</p>
+      <h2>Plan: pris, sol og batteri</h2>
+      <p class="muted small" id="plan-sub">Spotpris pr. time, ekskl. afgifter, nettarif og moms.</p>
       <ul class="legend" aria-label="Signaturforklaring">
         <li><span class="key s-CHARGE"></span>Lad fra net</li>
         <li><span class="key s-HOLD"></span>Hold</li>
         <li><span class="key s-NORMAL"></span>Normal</li>
+        <li><span class="key s-past"></span>Tidligere</li>
+        <li><span class="key k-pv"></span>Sol</li>
+        <li><span class="key line k-load"></span>Forbrug</li>
+        <li><span class="key line k-soc"></span>Batteri (SOC)</li>
       </ul>
       <div id="chart" class="chart"></div>
       <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
-      <p id="price-note" class="muted small"></p>
+      <p id="plan-summary" class="small"></p>
+      <p id="plan-note" class="muted small"></p>
       <details>
         <summary>Vis som tabel</summary>
-        <div class="table-wrap"><table id="price-table"><thead><tr><th>Time</th><th>kr/kWh</th><th>Plan</th></tr></thead><tbody></tbody></table></div>
+        <div class="table-wrap"><table id="plan-table"><thead><tr><th>Time</th><th>Spot kr/kWh</th><th>Plan</th><th>Sol kWh</th><th>Forbrug kWh</th><th>SOC %</th><th>Hvorfor</th></tr></thead><tbody></tbody></table></div>
       </details>
     </section>
 
@@ -107,21 +112,45 @@
       <h2>Indstillinger</h2>
       <form id="cfg-form">
         <fieldset>
-          <legend>Automatik efter spotpris</legend>
+          <legend>Automatik: sol- og prisplan</legend>
+          <p class="muted small">Planen bruger solen først: overskud går til huset og batteriet, og der lades kun fra nettet når solen ikke kan nå at fylde batteriet, og det kan betale sig.</p>
           <label class="check"><input type="checkbox" name="price_auto" /> Slå automatik til</label>
           <label class="check"><input type="checkbox" name="price_suggest_only" /> Foreslå kun – udfør ikke (anbefales første døgn)</label>
           <div class="grid2">
-            <label>Ladetimer (billigste sammenhængende blok)
-              <input type="number" name="charge_hours" min="0" max="12" step="1" /></label>
-            <label>Lad kun hvis blokken koster højst (kr/kWh, tom = altid)
-              <input type="number" name="max_charge_price" step="0.05" min="-5" max="20" /></label>
-            <label>Afladning
-              <select name="discharge_mode">
-                <option value="always">Tilladt resten af døgnet</option>
-                <option value="expensive">Kun i de dyreste timer – hold ellers</option>
-              </select></label>
-            <label>Antal dyreste timer med afladning
-              <input type="number" name="discharge_hours" min="1" max="24" step="1" /></label>
+            <label>Tillæg til spotpris når du køber (kr/kWh: nettarif, afgift, moms)
+              <input type="number" name="buy_addon" step="0.05" min="0" max="10" /></label>
+            <label>Lad kun fra net hvis det sparer mindst (kr pr. time)
+              <input type="number" name="min_gain" step="0.05" min="0" max="20" /></label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Solceller og solprognose</legend>
+          <p class="muted small">Prognosen hentes fra Open-Meteo (gratis, ingen nøgle). Positionen gemmes kun i config.json på din egen maskine. Find den fx ved at højreklikke på dit hus i Google Maps.</p>
+          <div class="grid2">
+            <label>Breddegrad (fx 55,40)
+              <input type="number" name="latitude" step="0.01" min="54" max="58.5" /></label>
+            <label>Længdegrad (fx 10,39)
+              <input type="number" name="longitude" step="0.01" min="7.5" max="15.5" /></label>
+            <label>Regn med denne andel af prognosen (0,2–1)
+              <input type="number" name="solar_factor" step="0.05" min="0.2" max="1" /></label>
+          </div>
+          <p class="muted small">Retning: 0 = syd, −90 = øst, 90 = vest. Hældning: 0 = vandret, 90 = lodret.</p>
+          <div id="planes"></div>
+          <button type="button" id="add-plane" class="ghost">+ Tilføj panelflade</button>
+        </fieldset>
+
+        <fieldset>
+          <legend>Batteri og hus</legend>
+          <div class="grid2">
+            <label>Batteriets kapacitet (kWh)
+              <input type="number" name="battery_kwh" step="0.1" min="0.5" max="100" /></label>
+            <label>Maks. lade-/afladeeffekt (kW) – tjek ved første netladning
+              <input type="number" name="battery_power_kw" step="0.1" min="0.5" max="30" /></label>
+            <label>Forbrug pr. døgn indtil appen har lært dit (kWh)
+              <input type="number" name="default_daily_kwh" step="1" min="1" max="200" /></label>
+            <label>Hovedsikring: maks. import fra net (kW, tom = fra)
+              <input type="number" name="max_grid_import_kw" step="0.5" min="1" max="100" /></label>
           </div>
         </fieldset>
 
@@ -141,7 +170,7 @@
 
         <fieldset>
           <legend>Faste tidsvinduer</legend>
-          <p class="muted small">Gælder når der ikke er manuelt valg, og spotpris-automatik er slået fra eller ikke har priser. Første aktive vindue vinder.</p>
+          <p class="muted small">Gælder når der ikke er manuelt valg, og automatikken er slået fra eller ikke har priser. Første aktive vindue vinder.</p>
           <div id="windows"></div>
           <button type="button" id="add-window" class="ghost">+ Tilføj vindue</button>
         </fieldset>
@@ -185,6 +214,16 @@
       <label class="check"><input type="checkbox" name="enabled" /> Aktiv</label>
       <button type="button" class="ghost remove" aria-label="Fjern vindue">Fjern</button>
     </div>
+  </div>
+</template>
+
+<template id="plane-row">
+  <div class="plane win-fields">
+    <label>Navn <input type="text" name="name" maxlength="30" /></label>
+    <label>kWp <input type="number" name="kwp" step="0.1" min="0.1" max="50" required /></label>
+    <label>Hældning ° <input type="number" name="tilt" step="1" min="0" max="90" required /></label>
+    <label>Retning ° <input type="number" name="azimuth" step="5" min="-180" max="180" required /></label>
+    <button type="button" class="ghost remove" aria-label="Fjern panelflade">Fjern</button>
   </div>
 </template>
 

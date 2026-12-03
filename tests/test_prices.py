@@ -4,10 +4,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from app.config import UserConfig
-from app.inverter import State
-from app.prices import (HourPrice, PriceService, cheapest_block, hours_from_records,
-                        plan_day)
+from app.prices import HourPrice, PriceService, hours_from_records
 
 TZ = ZoneInfo("Europe/Copenhagen")
 DAY = date(2026, 12, 3)
@@ -32,48 +29,6 @@ def test_quarters_are_averaged_per_hour():
     assert hs[0].start == START
 
 
-def test_cheapest_contiguous_block():
-    i, avg = cheapest_block(hours(), 3)
-    assert i == 2 and abs(avg - 0.35) < 1e-9
-
-
-def test_cheapest_block_skips_gaps():
-    hs = hours()
-    del hs[3]  # hole at 03:00
-    i, _ = cheapest_block(hs, 3)
-    run = hs[i:i + 3]
-    assert all(b.start - a.start == timedelta(hours=1) for a, b in zip(run, run[1:]))
-
-
-def test_plan_always_discharge():
-    plan = plan_day(DAY, hours(), UserConfig(charge_hours=3))
-    states = [s for _, s in plan.slots]
-    assert states[2:5] == [State.CHARGE] * 3
-    assert states.count(State.CHARGE) == 3
-    assert State.HOLD not in states
-
-
-def test_plan_expensive_hours_only():
-    plan = plan_day(DAY, hours(), UserConfig(charge_hours=3, discharge_mode="expensive",
-                                             discharge_hours=4))
-    states = {i: s for i, (_, s) in enumerate(plan.slots)}
-    assert {i for i, s in states.items() if s is State.NORMAL} == {7, 17, 18, 19}
-    assert {i for i, s in states.items() if s is State.CHARGE} == {2, 3, 4}
-    assert all(s is State.HOLD for i, s in states.items() if i not in {2, 3, 4, 7, 17, 18, 19})
-
-
-def test_price_cap_skips_charging():
-    plan = plan_day(DAY, hours(), UserConfig(charge_hours=3, max_charge_price=0.2))
-    assert State.CHARGE not in [s for _, s in plan.slots]
-    assert "over grænsen" in plan.note
-
-
-def test_state_at():
-    plan = plan_day(DAY, hours(), UserConfig(charge_hours=3))
-    assert plan.state_at(START + timedelta(hours=3, minutes=30)) is State.CHARGE
-    assert plan.state_at(START + timedelta(hours=10)) is State.NORMAL
-
-
 def test_service_fetch_and_429():
     payload = {"records": [{"TimeUTC": (START + timedelta(minutes=15 * i)).strftime("%Y-%m-%dT%H:%M:%S"),
                             "DayAheadPriceDKK": PRICES[i // 4] * 1000} for i in range(96)]}
@@ -91,7 +46,9 @@ def test_service_fetch_and_429():
     asyncio.run(svc.refresh(now))
     assert len(svc.hours) == 24
     assert '"DK1"' in str(calls[0].url.params["filter"])
-    assert svc.state_at(now, UserConfig(charge_hours=3))[0] is State.CHARGE
+    assert calls[0].url.params["start"] == "StartOfDay-P1D"   # yesterday for estimates
+    assert svc.by_hour()[START + timedelta(hours=3)] == PRICES[3]
+    assert len(svc.day_hours(DAY)) == 24
     asyncio.run(svc.refresh(now + timedelta(hours=2)))  # due again -> 429
     assert "429" in svc.error and len(svc.hours) == 24   # keeps old prices
     asyncio.run(svc.refresh(now + timedelta(hours=2, minutes=5)))  # backing off

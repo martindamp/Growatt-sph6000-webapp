@@ -15,13 +15,25 @@ UI text, README and log messages are Danish; code and comments English.
 - `is_safety_write()` (1092=0) must bypass the write budget.
 - Every real write is read back; a mismatch is a failure (cloud override).
 - `DRY_RUN` defaults to true.
-- Prices: dataset `DayAheadPrices` (15-min, DKK/MWh). `Elspotprices` is dead since 2025-10.
+- Prices: dataset `DayAheadPrices` (15-min, DKK/MWh), fetched from yesterday (estimates).
+  `Elspotprices` is dead since 2025-10.
+- Planner (`app/planner.py`) owner rules, covered by `tests/test_planner.py`: a solar-surplus
+  hour is always NORMAL and never a grid-charge hour; exported solar is worth 0; grid charge
+  only in real-price (not estimated) hours, not in the last `TAIL_HOURS`, and only above `min_gain`.
+- Open-Meteo radiation is the mean of the PRECEDING hour: value stamped T → hour T−1h.
+  Azimuth 0 = south, −90 = east.
+- The user's location lives only in `config.json` on their machine; never commit one.
+- Fuse guard (`fuse_overload`) blocks CHARGE for 30 min, manual included.
 - The browser must not decide the clock: server sends local-time ISO strings, `web/app.js`
   reads HH:MM from them (`hhmm`, `hourOf`).
 - Repo is public: no secrets, `.env` is gitignored.
-- Chart colours for the three states are validated (dataviz validator, dark, all-pairs)
-  against `--card` #1a1d27; re-validate if you change either.
+- Chart colours for the three states and for sol/forbrug (`--c-pv`, `--c-load`) are validated
+  (dataviz validator, dark) against `--card` #1a1d27; re-validate if you change either.
+  The chart is three panels on one hour axis: never put kWh and kr on one y-axis.
 
 ## Gotchas
 - pymodbus 3.10+ uses `device_id=` (not `slave=`); `client.close()` is sync.
 - Live input registers (1014 SOC etc.) are unconfirmed on this exact model; the scan shows them.
+- The load profile is learned from `read_live()` load_w/pv_w (table `energy_hour`); wrong live
+  registers mean a wrong plan.
+- Open-Meteo answers 429 from shared cloud IPs; mock it in tests (`httpx.MockTransport`).

@@ -10,7 +10,8 @@ import hmac
 import secrets
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
+from datetime import time as dtime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -21,7 +22,8 @@ from .config import ConfigStore, Settings, UserConfig
 from .inverter import STATE_LABELS, Inverter, State
 from .modbus import ModbusError, ModbusTcpTransport, SimTransport, Transport
 from .prices import PriceService
-from .scheduler import Controller
+from .scheduler import HOUR, Controller
+from .solar import SolarForecast
 from .store import Store
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -74,7 +76,8 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     inverter = Inverter(transport, store, settings.tz, lambda: config.config.write_budget,
                         dry_run=settings.dry_run, settle_seconds=settings.settle_seconds)
     prices = PriceService(settings.price_area, settings.tz)
-    controller = Controller(inverter, prices, store, config, settings.tick_seconds)
+    solar = SolarForecast()
+    controller = Controller(inverter, prices, store, config, settings.tick_seconds, solar)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -91,6 +94,7 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     app.state.controller = controller
     app.state.inverter = inverter
     app.state.prices = prices
+    app.state.solar = solar
     app.state.store = store
     app.state.config = config
 
@@ -156,26 +160,60 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
         await controller.tick()
         return new.model_dump()
 
-    @app.get("/api/prices", dependencies=[Depends(auth)])
-    async def get_prices():
-        await prices.refresh()
+    @app.get("/api/plan", dependencies=[Depends(auth)])
+    async def get_plan():
+        """Today from local midnight: measured hours so far, then the plan up to the
+        last hour with a published price."""
         cfg = config.config
-        today = datetime.now(settings.tz).date()
-        days = []
-        for day in (today, today + timedelta(days=1)):
-            plan = prices.plan_for(day, cfg)
-            if plan is None:
-                continue
-            days.append({
-                "date": day.isoformat(),
-                "charge_avg": plan.charge_avg,
-                "note": plan.note,
-                "hours": [{"start": hp.start.astimezone(settings.tz).isoformat(),
-                           "kr_kwh": hp.kr_kwh, "state": st.value} for hp, st in plan.slots],
-            })
-        return {"area": settings.price_area, "days": days, "error": prices.error,
-                "fetched_at": prices.fetched_at.isoformat() if prices.fetched_at else None,
-                "auto": cfg.price_auto, "suggest_only": cfg.price_suggest_only}
+        now = datetime.now(settings.tz)
+        await prices.refresh()
+        await solar.refresh(cfg)
+        live = controller.status.get("live") or {}
+        result = controller.update_plan(now, live.get("soc"))
+        price = prices.by_hour()
+        tz = settings.tz
+
+        def row(start, spot, **kw):
+            return {"start": start.astimezone(tz).isoformat(), "price": spot,
+                    "buy": None if spot is None else round(spot + cfg.buy_addon, 4), **kw}
+
+        midnight = datetime.combine(now.date(), dtime(0), tzinfo=tz).astimezone(timezone.utc)
+        this_hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        measured = store.energy_hours(midnight, this_hour)
+        hours = []
+        t = midnight
+        while t < this_hour:
+            load, pv = measured.get(t, (None, None))
+            hours.append(row(t, price.get(t), pv=pv, load=load, past=True, state=None,
+                             soc=None, reason="", grid_in=None, grid_out=None, estimated=False))
+            t += HOUR
+        for p in result.planned:
+            if p.hour.estimated:
+                break
+            hours.append(row(p.hour.start, p.hour.price, pv=p.hour.pv, load=p.hour.load,
+                             past=False, state=p.state.value, soc=p.soc, reason=p.reason,
+                             grid_in=p.grid_in, grid_out=p.grid_out, estimated=False))
+        future = [h for h in hours if not h["past"]]
+        h = result.horizon
+        return {
+            "area": settings.price_area, "tz": tz.key, "now": now.isoformat(),
+            "hours": hours,
+            "soc0": result.soc0,
+            "auto": cfg.price_auto, "suggest_only": cfg.price_suggest_only,
+            "buy_addon": cfg.buy_addon,
+            "solar_source": h.solar_source, "load_source": h.load_source,
+            "profile_days": h.profile_days, "has_location": cfg.has_location,
+            "solar_factor": cfg.solar_factor,
+            "summary": {
+                "grid_charge_hours": sum(1 for x in future if x["state"] == "CHARGE"),
+                "pv_kwh": round(sum(x["pv"] for x in future), 1),
+                "load_kwh": round(sum(x["load"] for x in future), 1),
+                "export_kwh": round(sum(x["grid_out"] for x in future), 1),
+                "import_kwh": round(sum(x["grid_in"] for x in future), 1),
+            },
+            "price_error": prices.error, "solar_error": solar.error,
+            "fetched_at": prices.fetched_at.isoformat() if prices.fetched_at else None,
+        }
 
     @app.get("/api/log", dependencies=[Depends(auth)])
     async def get_log(limit: int = 50):

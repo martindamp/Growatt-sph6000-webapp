@@ -4,12 +4,14 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const LABELS = { NORMAL: "Normal", HOLD: "Hold", CHARGE: "Lad fra net" };
 const DAYS = ["Man", "Tir", "Ons", "Tor", "Fre", "Lør", "Søn"];
 const SOURCES = {
-  manuel: "manuelt valg", spotpris: "spotpris", tidsvindue: "tidsvindue", standard: "standard",
+  manuel: "manuelt valg", plan: "sol- og prisplan", tidsvindue: "tidsvindue", standard: "standard",
+  sikring: "hovedsikring",
   "soc-loft": "SOC-grænse", "soc-reserve": "SOC-reserve", "soc-ukendt": "SOC ukendt",
 };
 
 let status = null;
-let prices = null;
+let plan = null;
+let config = null;
 let busy = false;
 
 // ---------------------------------------------------------------- api
@@ -88,6 +90,7 @@ function renderAlerts(s) {
   for (const w of (s.inverter && s.inverter.warnings) || []) add("warn", w);
   if (s.live_error) add("warn", `Live-data kunne ikke læses: ${s.live_error}`);
   if (s.price_error) add("warn", s.price_error);
+  if (s.fuse_until) add("warn", `Netladning er sat på pause til kl. ${hhmm(s.fuse_until)} for ikke at overbelaste hovedsikringen.`);
   if (s.backoff_until) add("warn", `En skrivning fejlede. Automatikken prøver igen kl. ${hhmm(s.backoff_until)}.`);
   if (s.budget && s.budget.used >= s.budget.limit)
     add("warn", `Dagens write-budget (${s.budget.limit}) er brugt. Kun stop af netladning er tilladt indtil midnat.`);
@@ -118,7 +121,7 @@ function renderStatus(s) {
   }
   const sug = $("#suggestion");
   sug.hidden = !s.suggestion;
-  if (s.suggestion) text(sug, `Spotpris-automatikken ville nu vælge ${LABELS[s.suggestion.state]} (${s.suggestion.reason}). Foreslå-kun er slået til, så intet udføres.`);
+  if (s.suggestion) text(sug, `Planen ville nu vælge ${LABELS[s.suggestion.state]} (${s.suggestion.reason}). Foreslå-kun er slået til, så intet udføres.`);
 
   // live tiles
   const L = s.live;
@@ -187,9 +190,13 @@ $("#window-btn").addEventListener("click", async () => {
   refreshStatus(); refreshLog();
 });
 
-// ---------------------------------------------------------------- price chart
-function niceStep(range) {
-  const raw = range / 4;
+// ---------------------------------------------------------------- plan chart
+// Three panels on one shared hour axis (never two scales on one panel):
+//   1. spot price, bar coloured by planned state (grey for hours already gone)
+//   2. sun (bars) and house consumption (line), kWh per hour
+//   3. planned battery level, % (with reserve and grid-charge stop as references)
+function niceStep(range, n = 4) {
+  const raw = range / n;
   const pow = Math.pow(10, Math.floor(Math.log10(raw)));
   for (const m of [1, 2, 2.5, 5, 10]) if (raw <= m * pow) return m * pow;
   return 10 * pow;
@@ -199,7 +206,7 @@ function barPath(x, y0, y1, w) {
   // rounded data-end (4px), square at the baseline; works for negative bars too
   const h = Math.abs(y1 - y0);
   const r = Math.min(4, w / 2, h);
-  if (y1 <= y0) { // positive: grows up, rounded top
+  if (y1 <= y0) {
     return `M${x},${y0}V${y1 + r}Q${x},${y1} ${x + r},${y1}H${x + w - r}Q${x + w},${y1} ${x + w},${y1 + r}V${y0}Z`;
   }
   return `M${x},${y0}V${y1 - r}Q${x},${y1} ${x + r},${y1}H${x + w - r}Q${x + w},${y1} ${x + w},${y1 - r}V${y0}Z`;
@@ -210,122 +217,198 @@ function svg(tag, attrs = {}) {
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   return el;
 }
+function svgText(cls, x, yy, value, anchor = "start") {
+  const t = svg("text", { class: cls, x, y: yy, "text-anchor": anchor });
+  t.textContent = value;
+  return t;
+}
+const nf1 = new Intl.NumberFormat("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const fmt = (v, f = nf2) => (v == null ? "–" : f.format(v));
+
+function axis(root, scale, ticks, x0, x1, label) {
+  for (const v of ticks) {
+    const yy = Math.round(scale(v)) + 0.5;
+    root.append(svg("line", { class: v === 0 ? "baseline" : "gridline", x1: x0, x2: x1, y1: yy, y2: yy }));
+    root.append(svgText("tick", x0 - 6, yy + 4, nf2.format(v).replace(/,00$/, ""), "end"));
+  }
+  if (label) root.append(svgText("panel-label", x0, Math.round(scale(ticks[ticks.length - 1])) - 5, label));
+}
+function ticksFor(lo, hi, n) {
+  const step = niceStep(hi - lo || 1, n);
+  const a = Math.floor(lo / step) * step, b = Math.ceil(hi / step) * step;
+  const out = [];
+  for (let v = a; v <= b + 1e-9; v += step) out.push(Math.round(v * 1000) / 1000);
+  return out;
+}
 
 function renderChart() {
   const box = $("#chart");
   box.classList.remove("loading");
   box.replaceChildren();
-  const bars = (prices && prices.days || []).flatMap((d) => d.hours.map((h) => ({ ...h, day: d.date })));
+  const bars = (plan && plan.hours || []).filter((h) => h.price != null);
   if (!bars.length) {
-    box.append(make("p", "muted", prices && prices.error ? prices.error : "Ingen priser endnu."));
+    box.append(make("p", "muted", plan && plan.price_error ? plan.price_error : "Ingen priser endnu."));
     return;
   }
-  const W = Math.max(320, box.clientWidth), H = 220;
-  const m = { l: 40, r: 8, t: 14, b: 30 };
-  const pw = W - m.l - m.r, ph = H - m.t - m.b;
-  const vals = bars.map((b) => b.kr_kwh);
-  const lo = Math.min(0, ...vals), hiRaw = Math.max(0.01, ...vals);
-  const step = niceStep(hiRaw - lo);
-  const yMin = Math.floor(lo / step) * step, yMax = Math.ceil(hiRaw / step) * step;
-  const y = (v) => m.t + ph - ((v - yMin) / (yMax - yMin)) * ph;
+  const W = Math.max(320, box.clientWidth);
+  const m = { l: 40, r: 8 };
+  const P = [{ t: 18, h: 130 }, { t: 0, h: 80 }, { t: 0, h: 60 }];
+  const GAP = 26;
+  P[1].t = P[0].t + P[0].h + GAP;
+  P[2].t = P[1].t + P[1].h + GAP;
+  const H = P[2].t + P[2].h + 26;
+  const pw = W - m.l - m.r;
   const band = pw / bars.length;
   const bw = Math.max(2, Math.min(24, band - 2));
+  const x = (i) => m.l + i * band;
+  const cx = (i) => x(i) + band / 2;
 
   const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": "Spotpris pr. time med planlagt tilstand. Se tabelvisningen for alle værdier." });
+    "aria-label": "Plan pr. time: spotpris med tilstand, sol og forbrug, og batteriets ladning. Se tabelvisningen for alle værdier." });
 
-  for (let v = yMin; v <= yMax + 1e-9; v += step) {
-    const yy = Math.round(y(v)) + 0.5;
-    root.append(svg("line", { class: v === 0 ? "baseline" : "gridline", x1: m.l, x2: W - m.r, y1: yy, y2: yy }));
-    const t = svg("text", { class: "tick", x: m.l - 6, y: yy + 4, "text-anchor": "end" });
-    t.textContent = nf2.format(v).replace(/,00$/, "");
-    root.append(t);
-  }
-  if (yMin !== 0) {
-    const yy = Math.round(y(0)) + 0.5;
-    root.append(svg("line", { class: "baseline", x1: m.l, x2: W - m.r, y1: yy, y2: yy }));
-  }
+  // 1. price
+  const prices = bars.map((b) => b.price);
+  const pt = ticksFor(Math.min(0, ...prices), Math.max(0.01, ...prices), 4);
+  const yP = (v) => P[0].t + P[0].h - ((v - pt[0]) / (pt[pt.length - 1] - pt[0])) * P[0].h;
+  axis(root, yP, pt, m.l, W - m.r, "Spotpris, kr/kWh");
+  if (pt[0] !== 0) root.append(svg("line", { class: "baseline", x1: m.l, x2: W - m.r, y1: Math.round(yP(0)) + 0.5, y2: Math.round(yP(0)) + 0.5 }));
+  const priceBars = bars.map((b, i) => {
+    const fill = b.past || !b.state ? "var(--c-past)" : `var(--c-${b.state})`;
+    const p = svg("path", { class: "bar", d: barPath(x(i) + (band - bw) / 2, yP(0), yP(b.price), bw), fill });
+    root.append(p);
+    return p;
+  });
 
-  const y0 = y(0);
-  const tickEvery = band < 9 ? 6 : 3;  // fewer hour labels on narrow screens so they don't touch
-  const tip = $("#tooltip");
+  // 2. sun + consumption
+  const kwh = bars.flatMap((b) => [b.pv, b.load]).filter((v) => v != null);
+  const et = ticksFor(0, Math.max(0.5, ...kwh), 3);
+  const yE = (v) => P[1].t + P[1].h - (v / et[et.length - 1]) * P[1].h;
+  axis(root, yE, et, m.l, W - m.r, "Sol og forbrug, kWh");
   bars.forEach((b, i) => {
-    const x = m.l + i * band + (band - bw) / 2;
-    const path = svg("path", { class: "bar", d: barPath(x, y0, y(b.kr_kwh), bw), fill: `var(--c-${b.state})` });
-    root.append(path);
+    if (b.pv == null || b.pv <= 0) return;
+    root.append(svg("path", { class: "bar", d: barPath(x(i) + (band - bw) / 2, yE(0), yE(b.pv), bw),
+      fill: "var(--c-pv)", opacity: b.past ? 0.55 : 1 }));
+  });
+  // consumption as a step line: one level per hour
+  let d = "";
+  bars.forEach((b, i) => {
+    if (b.load == null) return;
+    const yy = yE(b.load);
+    d += (d && bars[i - 1] && bars[i - 1].load != null ? `L${x(i)},${yy}` : `M${x(i)},${yy}`) + `H${x(i + 1)}`;
+  });
+  if (d) root.append(svg("path", { class: "series", d, stroke: "var(--c-load)" }));
+
+  // 3. planned SOC
+  const yS = (v) => P[2].t + P[2].h - (v / 100) * P[2].h;
+  axis(root, yS, [0, 50, 100], m.l, W - m.r, "Batteri, %");
+  if (config) {
+    for (const ref of [config.reserve_soc, config.charge_stop_soc]) {
+      const yy = Math.round(yS(ref)) + 0.5;
+      root.append(svg("line", { class: "ref", x1: m.l, x2: W - m.r, y1: yy, y2: yy }));
+    }
+  }
+  let sd = "";
+  const first = bars.findIndex((b) => !b.past);
+  if (first >= 0 && plan.soc0 != null) sd = `M${x(first)},${yS(plan.soc0)}`;
+  bars.forEach((b, i) => {
+    if (b.soc == null) return;
+    sd += `${sd ? "L" : "M"}${x(i + 1)},${yS(b.soc)}`;
+  });
+  if (sd) root.append(svg("path", { class: "series", d: sd, stroke: "var(--c-soc)" }));
+
+  // hour ticks + day separators (under the last panel; separators through all panels)
+  const tickEvery = band < 9 ? 6 : 3;
+  bars.forEach((b, i) => {
     const hour = hourOf(b.start);
-    if (hour % tickEvery === 0) {
-      const t = svg("text", { class: "tick", x: m.l + i * band + band / 2, y: H - m.b + 14, "text-anchor": "middle" });
-      t.textContent = String(hour).padStart(2, "0");
-      root.append(t);
+    if (hour % tickEvery === 0) root.append(svgText("tick", cx(i), H - 8, String(hour).padStart(2, "0"), "middle"));
+    if (i > 0 && b.start.slice(0, 10) !== bars[i - 1].start.slice(0, 10)) {
+      const xx = Math.round(x(i)) + 0.5;
+      root.append(svg("line", { class: "baseline", x1: xx, x2: xx, y1: P[0].t, y2: P[2].t + P[2].h }));
+      root.append(svgText("day-label", xx + 4, P[0].t + 10, "i morgen"));
     }
-    if (i > 0 && b.day !== bars[i - 1].day) {
-      const xx = Math.round(m.l + i * band) + 0.5;
-      root.append(svg("line", { class: "baseline", x1: xx, x2: xx, y1: m.t, y2: H - m.b }));
-      const t = svg("text", { class: "day-label", x: xx + 4, y: m.t + 10 });
-      t.textContent = "i morgen";
-      root.append(t);
-    }
-    const hit = svg("rect", { class: "hit", x: m.l + i * band, y: m.t, width: band, height: ph, tabindex: 0,
-      "aria-label": `${hhmm(b.start)}: ${nf2.format(b.kr_kwh)} kr/kWh, ${LABELS[b.state]}` });
-    const show = (ev) => {
-      path.classList.add("active");
-      tip.replaceChildren(
-        make("div", "tv", `${nf2.format(b.kr_kwh)} kr/kWh`),
-        (() => { const l = make("div", "tl"); const k = make("span", "k"); k.style.background = `var(--c-${b.state})`; l.append(k, `${LABELS[b.state]} · ${hhmm(b.start)}`); return l; })(),
-      );
-      tip.hidden = false;
-      const r = ev && ev.clientX != null ? { x: ev.clientX, y: ev.clientY } : (() => { const bb = hit.getBoundingClientRect(); return { x: bb.x + bb.width / 2, y: bb.y }; })();
-      const tw = tip.offsetWidth;
-      tip.style.left = `${Math.min(window.innerWidth - tw - 8, Math.max(8, r.x - tw / 2))}px`;
-      tip.style.top = `${r.y - tip.offsetHeight - 12}px`;
-    };
-    const hide = () => { path.classList.remove("active"); tip.hidden = true; };
-    hit.addEventListener("pointermove", show);
-    hit.addEventListener("pointerleave", hide);
-    hit.addEventListener("focus", () => show(null));
-    hit.addEventListener("blur", hide);
-    root.append(hit);
   });
 
   // now marker
   const now = Date.now();
   const idx = bars.findIndex((b) => { const s = new Date(b.start).getTime(); return now >= s && now < s + 3600e3; });
   if (idx >= 0) {
-    const frac = (now - new Date(bars[idx].start).getTime()) / 3600e3;
-    const xx = Math.round(m.l + (idx + frac) * band) + 0.5;
-    root.append(svg("line", { class: "now", x1: xx, x2: xx, y1: m.t - 4, y2: H - m.b }));
-    const t = svg("text", { class: "now-label", x: xx, y: m.t - 6, "text-anchor": "middle" });
-    t.textContent = "nu";
-    root.append(t);
+    const xx = Math.round(x(idx + (now - new Date(bars[idx].start).getTime()) / 3600e3)) + 0.5;
+    root.append(svg("line", { class: "now", x1: xx, x2: xx, y1: P[0].t - 4, y2: P[2].t + P[2].h }));
+    root.append(svgText("now-label", xx, P[0].t - 6, "nu", "middle"));
   }
+
+  // shared hover: one hit column per hour across all three panels
+  const tip = $("#tooltip");
+  const hover = svg("line", { class: "hover-line", y1: P[0].t, y2: P[2].t + P[2].h, visibility: "hidden" });
+  root.append(hover);
+  bars.forEach((b, i) => {
+    const label = b.past ? "Tidligere" : LABELS[b.state] || "–";
+    const hit = svg("rect", { class: "hit", x: x(i), y: P[0].t, width: band, height: P[2].t + P[2].h - P[0].t, tabindex: 0,
+      "aria-label": `${hhmm(b.start)}: ${fmt(b.price)} kr/kWh, ${label}, sol ${fmt(b.pv, nf1)} kWh, forbrug ${fmt(b.load, nf1)} kWh` +
+        (b.soc != null ? `, batteri ${nf0.format(b.soc)} %` : "") });
+    const show = (ev) => {
+      priceBars[i].classList.add("active");
+      hover.setAttribute("x1", cx(i)); hover.setAttribute("x2", cx(i)); hover.setAttribute("visibility", "visible");
+      const head = make("div", "tl");
+      const k = make("span", "k"); k.style.background = b.past || !b.state ? "var(--c-past)" : `var(--c-${b.state})`;
+      head.append(k, `${label} · ${hhmm(b.start)}`);
+      const rows = [
+        make("div", "tv", `${fmt(b.price)} kr/kWh`),
+        head,
+        make("div", null, `Købspris inkl. tillæg ${fmt(b.buy)} kr/kWh`),
+        make("div", null, `Sol ${fmt(b.pv, nf1)} · forbrug ${fmt(b.load, nf1)} kWh${b.past ? " (målt)" : ""}`),
+      ];
+      if (b.soc != null) rows.push(make("div", null, `Batteri ${nf0.format(b.soc)} % ved timens slut`));
+      if (b.grid_out > 0.05) rows.push(make("div", null, `Sælger ${nf1.format(b.grid_out)} kWh (batteriet er fuldt)`));
+      if (b.reason) rows.push(make("div", "reason", b.reason));
+      tip.replaceChildren(...rows);
+      tip.hidden = false;
+      const r = ev && ev.clientX != null ? { x: ev.clientX, y: ev.clientY } : (() => { const bb = hit.getBoundingClientRect(); return { x: bb.x + bb.width / 2, y: bb.y + 40 }; })();
+      const tw = tip.offsetWidth;
+      tip.style.left = `${Math.min(window.innerWidth - tw - 8, Math.max(8, r.x - tw / 2))}px`;
+      tip.style.top = `${Math.max(8, r.y - tip.offsetHeight - 14)}px`;
+    };
+    const hide = () => { priceBars[i].classList.remove("active"); hover.setAttribute("visibility", "hidden"); tip.hidden = true; };
+    hit.addEventListener("pointermove", show);
+    hit.addEventListener("pointerleave", hide);
+    hit.addEventListener("focus", () => show(null));
+    hit.addEventListener("blur", hide);
+    root.append(hit);
+  });
   box.append(root);
 
   // table view
-  const tb = $("#price-table tbody");
-  tb.replaceChildren(...bars.map((b) => {
+  const today = bars[0].start.slice(0, 10);
+  $("#plan-table tbody").replaceChildren(...bars.map((b) => {
     const tr = document.createElement("tr");
-    tr.append(make("td", null, `${b.day === bars[0].day ? "i dag" : "i morgen"} ${hhmm(b.start)}`),
-      make("td", null, nf2.format(b.kr_kwh)), make("td", null, LABELS[b.state]));
+    tr.append(make("td", null, `${b.start.slice(0, 10) === today ? "i dag" : "i morgen"} ${hhmm(b.start)}`),
+      make("td", null, fmt(b.price)), make("td", null, b.past ? "(tidligere)" : LABELS[b.state]),
+      make("td", null, fmt(b.pv, nf1)), make("td", null, fmt(b.load, nf1)),
+      make("td", null, b.soc == null ? "–" : nf0.format(b.soc)), make("td", null, b.reason || ""));
     return tr;
   }));
 
+  // summary + notes
+  const s = plan.summary;
+  text($("#plan-summary"), `Resten af planen: sol ${nf1.format(s.pv_kwh)} kWh, forbrug ${nf1.format(s.load_kwh)} kWh, ` +
+    `køb ${nf1.format(s.import_kwh)} kWh, salg ${nf1.format(s.export_kwh)} kWh, ` +
+    (s.grid_charge_hours ? `${s.grid_charge_hours} timer med netladning.` : "ingen netladning."));
   const notes = [];
-  for (const d of prices.days) {
-    const label = d.date === bars[0].day ? "I dag" : "I morgen";
-    if (d.charge_avg != null && !d.note) notes.push(`${label}: ladeblok i snit ${nf2.format(d.charge_avg)} kr/kWh.`);
-    if (d.note) notes.push(`${label}: ${d.note}`);
-  }
-  if (prices.days.length < 2) notes.push("Morgendagens priser kommer ca. kl. 13.");
-  if (!prices.auto) notes.push("Automatikken er slået fra – farverne viser hvad den ville gøre.");
-  else if (prices.suggest_only) notes.push("Foreslå-kun: planen vises, men udføres ikke.");
-  text($("#price-note"), notes.join(" "));
-  text($("#price-sub"), `Spotpris ${prices.area} pr. time, ekskl. afgifter, nettarif og moms.`);
+  if (plan.solar_source === "open-meteo") notes.push(`Sol fra Open-Meteo, planlagt med ${nf0.format(plan.solar_factor * 100)} % af prognosen.`);
+  else if (plan.solar_source === "profil") notes.push("Sol fra de seneste dages målinger (ingen prognose).");
+  else notes.push(plan.has_location ? "Ingen solprognose lige nu – planen regner uden sol." : "Indtast din position under Indstillinger for at få solprognose.");
+  notes.push(plan.load_source === "profil" ? `Forbrug lært af ${plan.profile_days} dages målinger.` : "Forbruget er et standardgæt, indtil appen har målt i ca. 3 dage.");
+  if (!bars.some((b) => b.start.slice(0, 10) !== today)) notes.push("Morgendagens priser kommer ca. kl. 13.");
+  if (!plan.auto) notes.push("Automatikken er slået fra – farverne viser hvad den ville gøre.");
+  else if (plan.suggest_only) notes.push("Foreslå-kun: planen vises, men udføres ikke.");
+  if (plan.solar_error) notes.push(plan.solar_error);
+  text($("#plan-note"), notes.join(" "));
+  text($("#plan-sub"), `Spotpris ${plan.area} pr. time, ekskl. tillæg (${fmt(plan.buy_addon)} kr/kWh). Stiplede linjer: reserve og netladegrænse.`);
 }
 
-async function refreshPrices() {
+async function refreshPlan() {
   $("#chart").classList.add("loading");
-  try { prices = await api("/api/prices"); } catch (e) { if (e.message === "unauthorized") return; }
+  try { plan = await api("/api/plan"); } catch (e) { if (e.message === "unauthorized") return; }
   renderChart();
 }
 let resizeTimer;
@@ -351,29 +434,31 @@ function windowRow(w) {
   return node;
 }
 
+function planeRow(p) {
+  const node = $("#plane-row").content.firstElementChild.cloneNode(true);
+  for (const k of ["name", "kwp", "tilt", "azimuth"]) $(`[name=${k}]`, node).value = p[k] ?? "";
+  $(".remove", node).addEventListener("click", () => node.remove());
+  return node;
+}
+
+const NUMS = ["min_gain", "buy_addon", "solar_factor", "battery_kwh", "battery_power_kw",
+  "default_daily_kwh", "charge_stop_soc", "reserve_soc", "soc_hysteresis", "write_budget"];
+const OPTIONAL = ["latitude", "longitude", "max_grid_import_kw"];  // empty = null
+
 function fillForm(cfg) {
+  config = cfg;
   const f = $("#cfg-form");
   for (const k of ["price_auto", "price_suggest_only"]) f.elements[k].checked = cfg[k];
-  for (const k of ["charge_hours", "discharge_mode", "discharge_hours", "charge_stop_soc",
-    "reserve_soc", "soc_hysteresis", "write_budget"]) f.elements[k].value = cfg[k];
-  f.elements.max_charge_price.value = cfg.max_charge_price ?? "";
+  for (const k of [...NUMS, ...OPTIONAL]) f.elements[k].value = cfg[k] ?? "";
   $("#windows").replaceChildren(...cfg.windows.map(windowRow));
+  $("#planes").replaceChildren(...cfg.planes.map(planeRow));
 }
 
 function readForm() {
   const f = $("#cfg-form");
-  const num = (k) => Number(f.elements[k].value);
-  return {
+  const out = {
     price_auto: f.elements.price_auto.checked,
     price_suggest_only: f.elements.price_suggest_only.checked,
-    charge_hours: num("charge_hours"),
-    max_charge_price: f.elements.max_charge_price.value === "" ? null : num("max_charge_price"),
-    discharge_mode: f.elements.discharge_mode.value,
-    discharge_hours: num("discharge_hours"),
-    charge_stop_soc: num("charge_stop_soc"),
-    reserve_soc: num("reserve_soc"),
-    soc_hysteresis: num("soc_hysteresis"),
-    write_budget: num("write_budget"),
     windows: [...document.querySelectorAll("#windows .win")].map((n) => ({
       days: [...n.querySelectorAll(".days input:checked")].map((c) => Number(c.value)),
       start: $("[name=start]", n).value,
@@ -382,8 +467,21 @@ function readForm() {
       label: $("[name=label]", n).value.trim(),
       enabled: $("[name=enabled]", n).checked,
     })),
+    planes: [...document.querySelectorAll("#planes .plane")].map((n) => ({
+      name: $("[name=name]", n).value.trim(),
+      kwp: Number($("[name=kwp]", n).value),
+      tilt: Number($("[name=tilt]", n).value),
+      azimuth: Number($("[name=azimuth]", n).value),
+    })),
   };
+  for (const k of NUMS) out[k] = Number(f.elements[k].value);
+  for (const k of OPTIONAL) out[k] = f.elements[k].value === "" ? null : Number(f.elements[k].value);
+  return out;
 }
+
+$("#add-plane").addEventListener("click", () => {
+  $("#planes").append(planeRow({ name: "", kwp: 1, tilt: 35, azimuth: 0 }));
+});
 
 $("#add-window").addEventListener("click", () => {
   $("#windows").append(windowRow({ days: [0, 1, 2, 3, 4, 5, 6], start: "02:00", end: "05:00", state: "CHARGE", enabled: true }));
@@ -396,7 +494,7 @@ $("#cfg-form").addEventListener("submit", async (e) => {
   try {
     fillForm(await api("/api/config", { method: "PUT", body: JSON.stringify(readForm()) }));
     text(msg, "Gemt.");
-    refreshStatus(); refreshPrices(); refreshLog();
+    refreshStatus(); refreshPlan(); refreshLog();
   } catch (err) { text(msg, `Ikke gemt: ${err.message}`); }
 });
 
@@ -423,12 +521,12 @@ async function start() {
   } catch { return; }
   showApp();
   try { fillForm(await api("/api/config")); } catch { /* shown via status */ }
-  refreshPrices();
+  refreshPlan();
   refreshLog();
   timers = [
     setInterval(refreshStatus, 5000),
     setInterval(refreshLog, 15000),
-    setInterval(refreshPrices, 5 * 60 * 1000),
+    setInterval(refreshPlan, 5 * 60 * 1000),
   ];
 }
 start();

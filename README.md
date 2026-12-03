@@ -5,7 +5,9 @@ TL3 BH-UP-modeller) over lokal Modbus:
 
 - **start og stop ladning af batteriet fra elnettet**
 - **bestem hvornår batteriet må aflade**
-- faste tidsvinduer, automatik efter **spotpris** (Energi Data Service), **SOC-grænser**
+- **automatisk plan efter sol og spotpris**: solstrøm bruges i huset og lades på batteriet,
+  før der lades fra nettet, og solstrøm sælges kun når batteriet er fuldt
+- faste tidsvinduer, **SOC-grænser** og vagt mod at overbelaste hovedsikringen
 - live status: SOC, solceller, husforbrug, net-import/eksport
 
 Ingen cloud. Appen taler direkte med inverteren gennem RS485.
@@ -140,7 +142,15 @@ docker compose up -d
 2. Vælg **Lad fra net** i 5 minutter. Tjek at net-import stiger og SOC går op.
 3. Tilbage til **Normal**.
 
-### 7. Spotpris-automatik
+### 7. Sol- og prisplan
+
+Under **Indstillinger → Solceller og solprognose**: indtast husets bredde- og længdegrad
+(højreklik på huset i Google Maps). Tjek panelfladerne, hældning er sat til 35° som gæt.
+Positionen gemmes kun i `config.json` på din egen maskine, aldrig i repoet.
+
+Under **Batteri og hus**: tjek at lade-effekten (standard 4 kW) passer til det, du ser ved
+første netladning, og at hovedsikrings-grænsen passer til din sikring
+(3×20 A ≈ 13,8 kW, 3×25 A ≈ 17 kW).
 
 Slå automatikken til med **"Foreslå kun"** i et døgn. Loggen viser forslagene, og grafen viser
 planen. Ser de fornuftige ud, så fjern fluebenet.
@@ -150,31 +160,53 @@ planen. Ser de fornuftige ud, så fjern fluebenet.
 Hvert minut (og straks efter et klik) vælges tilstanden efter denne prioritet:
 
 1. **Manuelt valg** fra siden, evt. med varighed
-2. **Spotpris-automatik** (hvis slået til og ikke "foreslå kun")
+2. **Sol- og prisplanen** (hvis slået til og ikke "foreslå kun")
 3. **Faste tidsvinduer** (første aktive vinder)
 4. ellers **Normal**
 
-Ovenpå kommer SOC-vagterne:
+Ovenpå kommer vagterne:
 
+- **Hovedsikring:** ingen netladning, hvis husets forbrug + batteriets ladeeffekt ville gå over
+  grænsen (fx når bilen lader om natten). Pause i 30 min ad gangen. Gælder også manuelt valg.
 - **Ladegrænse:** aldrig netladning ved SOC ≥ grænsen – gælder også manuelt valg.
 - **Reserve:** automatikken tillader aldrig afladning ved SOC ≤ reserven. Manuelt valg kan.
 - **Ukendt SOC:** automatikken starter aldrig netladning, hvis SOC ikke kan læses.
 - Begge grænser har **hysterese** (standard 5 %-point), så tilstanden ikke flimrer.
 
-### Spotpris-strategien
+### Sol- og prisplanen
 
-Priserne hentes fra Energi Data Service (`DayAheadPrices`, gratis, ingen nøgle). De kommer i
-kvarterer og midles pr. time. For hvert døgn:
+Hver time (og når der kommer nye priser, ny prognose eller nye indstillinger) lægges en plan
+for de næste 36 timer. For hver time kender planen:
 
-- den **billigste sammenhængende blok** på N timer → **Lad fra net**
-  (valgfrit kun hvis blokken er under en prisgrænse)
-- **"Afladning tilladt resten af døgnet"** → alle andre timer **Normal**
-- **"Kun i de dyreste timer"** → de M dyreste timer **Normal**, resten **Hold**,
-  så batteriet gemmes til de timer, hvor strømmen er dyrest
+- **pris**: spotpris fra Energi Data Service (`DayAheadPrices`, gratis, ingen nøgle), midlet pr.
+  time, plus dit **tillæg** (nettarif, afgift, moms). Timer uden offentliggjort pris gættes ud
+  fra samme time dagen før. Der lades aldrig fra nettet i en gættet time.
+- **sol**: prognose fra [Open-Meteo](https://open-meteo.com) for hver panelflade (gratis, ingen
+  nøgle), ganget med en sikkerhedsfaktor (standard 70 %), så en gråere dag end lovet ikke
+  efterlader batteriet tomt til aftenen. Uden prognose bruges de seneste dages målte sol.
+- **forbrug**: medianen af dit målte forbrug i samme time de seneste 14 dage (efter ca. 3 dage).
+  Medianen gør, at en enkelt aften med gæster ikke flytter planen. Indtil da et jævnt gæt.
 
-Ladeblokken er sammenhængende med vilje. De billigste kvarterer ligger ofte spredt, og at
-følge dem slavisk ville give mange skift og slide på inverterens flash.
-Bemærk at spotprisen er **ekskl.** afgifter, nettarif og moms.
+Planen simulerer batteriet time for time, præcis som inverteren prioriterer i de tre tilstande,
+og vælger efter disse regler:
+
+1. **En time med solskud er altid Normal**: solen går til huset, så batteriet, og kun resten
+   sælges. Der lades aldrig fra nettet i en time med solskud, heller ikke ved negativ pris.
+2. **Solstrøm, der skal sælges, er 0 kr værd i planen.** Derfor kan det aldrig betale sig at
+   lade fra nettet før en solrig dag, hvor solen selv kan fylde batteriet; strømmen fra nettet
+   ville bare skubbe gratis solstrøm ud på nettet.
+3. **Batteriets strøm bruges i de dyreste timer først.** Resten af tiden står det på **Hold**,
+   så fx billige nattetimer, hvor bilen lader, ikke tømmer batteriet.
+4. **Netladning tilføjes time for time, billigste først**, kun hvis hver time gør planen mindst
+   *min. besparelse* kr billigere, efter batteriets tab (ca. 10 % frem og tilbage).
+5. Enkeltstående skift, der næsten intet sparer, fjernes, så inverteren skrives til sjældnere.
+
+Om vinteren, med varmepumpe og lidt sol, bliver det mest prisarbitrage: lad i de billigste
+nattetimer til morgenspidsen, og nogle dage igen midt på dagen til aftenspidsen. Om sommeren
+lades batteriet næsten kun af solen.
+
+Grafen viser pris, sol, forbrug og planlagt batteriniveau. Hold musen over en time for at se
+hvorfor planen valgte som den gjorde.
 
 ## Sikkerhed
 
@@ -221,6 +253,8 @@ Live-registrene er ikke bekræftet på en 6000TL3 BH-UP. Registerscannet viser d
 | "Kan ikke forbinde til Modbus-TCP" | `docker compose logs mbusd`. Er adapteren mappet rigtigt (`SERIAL_DEVICE`)? Har dit gamle script stadig porten åben? |
 | CRC-fejl/timeouts i soak-testen | Hæv `wait` til 1000 og `pause` til 200 i `mbusd/mbusd.conf`. Hjælper det ikke, så sæt [modbus-proxy](https://github.com/tiagocoutinho/modbus-proxy) foran mbusd, og lad begge programmer bruge den. |
 | SOC vises som "–" | Input 1014 giver ikke 0–100 på din firmware. Se scannet og ret `read_live()` i `app/inverter.py`. |
+| Ingen solprognose | Er positionen indtastet? Open-Meteo tillader 10.000 kald/døgn pr. IP; appen henter én gang i timen pr. panelflade. Uden prognose bruges dine målte soltimer. |
+| Planen lader ikke, selvom natten er billig | Prisforskellen dækker ikke batteriets tab + *min. besparelse*, eller solen fylder batteriet i morgen. Se grundene i grafens tooltip. |
 | "write-budget er brugt" | Hæv grænsen under Indstillinger, eller find ud af hvorfor der skiftes så ofte (loggen). |
 
 ## Udvikling
@@ -246,3 +280,4 @@ APP_PASSWORD=dev-dev-dev MODBUS_HOST=sim DATA_DIR=./data uvicorn --factory app.m
 - [8none1 SPH registers](https://github.com/8none1/growatt_sph_nodered/blob/main/registers.md)
 - [3cky/mbusd](https://github.com/3cky/mbusd)
 - [Energi Data Service – DayAheadPrices](https://www.energidataservice.dk/guides/api-guides)
+- [Open-Meteo Forecast API](https://open-meteo.com/en/docs) – `global_tilted_irradiance` pr. panelflade

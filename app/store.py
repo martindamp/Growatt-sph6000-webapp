@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from typing import Any
+from zoneinfo import ZoneInfo
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit (
@@ -20,7 +22,17 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- running mean of measured power per UTC hour (W averaged over the hour ≈ Wh)
+CREATE TABLE IF NOT EXISTS energy_hour (
+    hour   TEXT PRIMARY KEY,          -- UTC hour start, ISO-8601
+    load_w REAL NOT NULL,
+    pv_w   REAL NOT NULL,
+    n      INTEGER NOT NULL
+);
 """
+
+# An hour needs this many samples (≈ minutes at the default 60 s tick) to count.
+MIN_SAMPLES = 10
 
 # Kinds that count against the daily write budget. Dry-run writes count too, so a
 # dry run is a faithful rehearsal of what the real thing would do.
@@ -63,6 +75,52 @@ class Store:
                 (*BUDGET_KINDS, since.astimezone(timezone.utc).isoformat(timespec="seconds")),
             ).fetchone()
         return int(row[0])
+
+    # --- measured energy ------------------------------------------------------
+    def add_sample(self, ts: datetime, load_w: float, pv_w: float) -> None:
+        hour = ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO energy_hour (hour, load_w, pv_w, n) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(hour) DO UPDATE SET "
+                "load_w = (load_w * n + excluded.load_w) / (n + 1), "
+                "pv_w = (pv_w * n + excluded.pv_w) / (n + 1), n = n + 1",
+                (hour.isoformat(), float(load_w), float(pv_w)),
+            )
+            self._db.commit()
+
+    def energy_hours(self, since: datetime, until: datetime | None = None) -> dict[datetime, tuple[float, float]]:
+        """{UTC hour start: (load kWh, pv kWh)} for hours with enough samples."""
+        until = until or datetime.now(timezone.utc) + timedelta(days=1)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT hour, load_w, pv_w FROM energy_hour WHERE hour >= ? AND hour < ? AND n >= ?",
+                (since.astimezone(timezone.utc).isoformat(), until.astimezone(timezone.utc).isoformat(),
+                 MIN_SAMPLES),
+            ).fetchall()
+        return {datetime.fromisoformat(r["hour"]): (r["load_w"] / 1000.0, r["pv_w"] / 1000.0) for r in rows}
+
+    def profile(self, tz: ZoneInfo, now: datetime, days: int = 14, min_days: int = 3
+                ) -> tuple[dict[int, float], dict[int, float], int]:
+        """Median load and PV (kWh) per local hour of day over the last `days` days.
+
+        The median ignores the odd night with car charging or a day with guests. An hour
+        of day is only included once it has `min_days` days of data. Returns
+        (load profile, pv profile, number of days with any data).
+        """
+        hours = self.energy_hours(now - timedelta(days=days), now.replace(minute=0, second=0,
+                                                                          microsecond=0))
+        loads: dict[int, list[float]] = {}
+        pvs: dict[int, list[float]] = {}
+        dates = set()
+        for start, (load, pv) in hours.items():
+            local = start.astimezone(tz)
+            dates.add(local.date())
+            loads.setdefault(local.hour, []).append(load)
+            pvs.setdefault(local.hour, []).append(pv)
+        load_p = {h: median(v) for h, v in loads.items() if len(v) >= min_days}
+        pv_p = {h: median(v) for h, v in pvs.items() if len(v) >= min_days}
+        return load_p, pv_p, len(dates)
 
     def get(self, key: str, default: Any = None) -> Any:
         with self._lock:

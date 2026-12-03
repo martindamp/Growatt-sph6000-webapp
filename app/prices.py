@@ -1,14 +1,9 @@
-"""Danish day-ahead spot prices (Energi Data Service) and the daily price plan.
+"""Danish day-ahead spot prices (Energi Data Service).
 
 Dataset `DayAheadPrices` (the older `Elspotprices` stopped at 2025-09-30). No API
 key. Prices are DKK/MWh in 15-minute resolution; we average them per hour, both
 to show them and to plan, so the plan changes state at most a few times a day.
-
-The plan for a local calendar day is fixed once that day's prices are known:
-  - the cheapest contiguous block of `charge_hours` hours  -> CHARGE
-  - discharge_mode "always":    every other hour            -> NORMAL
-  - discharge_mode "expensive": the `discharge_hours` most expensive other hours -> NORMAL,
-                                the rest                    -> HOLD (save the battery for them)
+The plan itself is made in `planner.py`.
 """
 from __future__ import annotations
 
@@ -20,9 +15,6 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .config import UserConfig
-from .inverter import State
-
 API_URL = "https://api.energidataservice.dk/dataset/DayAheadPrices"
 HOUR = timedelta(hours=1)
 
@@ -31,20 +23,6 @@ HOUR = timedelta(hours=1)
 class HourPrice:
     start: datetime  # aware, UTC
     kr_kwh: float    # spot price excl. fees, tariffs and VAT
-
-
-@dataclass
-class DayPlan:
-    day: date
-    slots: list[tuple[HourPrice, State]]
-    charge_avg: float | None = None
-    note: str = ""
-
-    def state_at(self, now: datetime) -> State | None:
-        for hp, state in self.slots:
-            if hp.start <= now < hp.start + HOUR:
-                return state
-        return None
 
 
 def hours_from_records(records: list[dict]) -> list[HourPrice]:
@@ -58,65 +36,6 @@ def hours_from_records(records: list[dict]) -> list[HourPrice]:
         buckets[ts.replace(minute=0, second=0, microsecond=0)].append(float(price))
     return [HourPrice(start, round(sum(v) / len(v) / 1000.0, 4))
             for start, v in sorted(buckets.items())]
-
-
-def _contiguous(hours: list[HourPrice]) -> bool:
-    return all(b.start - a.start == HOUR for a, b in zip(hours, hours[1:]))
-
-
-def cheapest_block(hours: list[HourPrice], length: int) -> tuple[int, float] | None:
-    """Start index and average of the cheapest run of `length` consecutive hours."""
-    best: tuple[int, float] | None = None
-    for i in range(len(hours) - length + 1):
-        run = hours[i:i + length]
-        if not _contiguous(run):
-            continue
-        avg = sum(h.kr_kwh for h in run) / length
-        if best is None or avg < best[1] - 1e-9:
-            best = (i, avg)
-    return best
-
-
-def plan_day(day: date, hours: list[HourPrice], cfg: UserConfig) -> DayPlan:
-    hours = sorted(hours, key=lambda h: h.start)
-    charge: set[int] = set()
-    charge_avg = None
-    note = ""
-    if cfg.charge_hours > 0:
-        block = cheapest_block(hours, cfg.charge_hours)
-        if block is None:
-            note = "For få sammenhængende timer til ladeblokken."
-        else:
-            start, charge_avg = block
-            if cfg.max_charge_price is not None and charge_avg > cfg.max_charge_price:
-                note = (f"Billigste blok koster {charge_avg:.2f} kr/kWh, over grænsen "
-                        f"{cfg.max_charge_price:.2f} – ingen netladning.")
-            else:
-                charge = set(range(start, start + cfg.charge_hours))
-
-    if cfg.discharge_mode == "always":
-        discharge = {i for i in range(len(hours)) if i not in charge}
-    else:
-        others = sorted((i for i in range(len(hours)) if i not in charge),
-                        key=lambda i: (-hours[i].kr_kwh, i))
-        discharge = set(others[:cfg.discharge_hours])
-
-    slots = []
-    for i, hp in enumerate(hours):
-        if i in charge:
-            slots.append((hp, State.CHARGE))
-        elif i in discharge:
-            slots.append((hp, State.NORMAL))
-        else:
-            slots.append((hp, State.HOLD))
-    return DayPlan(day, slots, charge_avg, note)
-
-
-PRICE_REASONS = {
-    State.CHARGE: "billigste blok – lad fra net",
-    State.NORMAL: "afladning tilladt",
-    State.HOLD: "gem batteriet til dyrere timer",
-}
 
 
 @dataclass
@@ -150,9 +69,9 @@ class PriceService:
         if not force and not self._due(now):
             return
         params = {
-            "start": "StartOfDay",
-            "end": "StartOfDay",
-            "endOffset": "P2D",
+            # yesterday too: the plan guesses not-yet-published hours from a day earlier
+            "start": "StartOfDay-P1D",
+            "end": "StartOfDay+P2D",
             "filter": json.dumps({"PriceArea": [self.area]}),
             "sort": "TimeUTC",
             "limit": "0",
@@ -181,13 +100,6 @@ class PriceService:
     def day_hours(self, day: date) -> list[HourPrice]:
         return [h for h in self.hours if h.start.astimezone(self.tz).date() == day]
 
-    def plan_for(self, day: date, cfg: UserConfig) -> DayPlan | None:
-        hours = self.day_hours(day)
-        return plan_day(day, hours, cfg) if hours else None
-
-    def state_at(self, now: datetime, cfg: UserConfig) -> tuple[State, str] | None:
-        plan = self.plan_for(now.astimezone(self.tz).date(), cfg)
-        state = plan.state_at(now) if plan else None
-        if state is None:
-            return None
-        return state, PRICE_REASONS[state]
+    def by_hour(self) -> dict[datetime, float]:
+        """{UTC hour start: spot kr/kWh} for every known hour."""
+        return {h.start: h.kr_kwh for h in self.hours}

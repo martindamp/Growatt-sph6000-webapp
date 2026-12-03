@@ -104,21 +104,47 @@ class Window(BaseModel):
         return self
 
 
+class Plane(BaseModel):
+    """One PV string/roof face. Azimuth: 0 = syd, -90 = øst, 90 = vest (Open-Meteo convention)."""
+
+    name: str = ""
+    kwp: float = Field(gt=0, le=50)
+    tilt: int = Field(35, ge=0, le=90)
+    azimuth: int = Field(0, ge=-180, le=180)
+
+
 class UserConfig(BaseModel):
     windows: list[Window] = Field(default_factory=list)
 
-    # Spot-price automation
+    # Automation: solar-aware plan over spot prices
     price_auto: bool = False
     # Compute and show what automation would do, but don't act on it.
     price_suggest_only: bool = True
-    # Length of the cheapest contiguous block to charge from grid, in hours (0 = never).
-    charge_hours: int = Field(3, ge=0, le=12)
-    # Only charge if that block's average spot price is at or below this (kr/kWh, ex. fees).
-    max_charge_price: float | None = Field(None, ge=-5, le=20)
-    # "always": discharge allowed whenever not charging.
-    # "expensive": discharge only in the N most expensive hours, hold the battery otherwise.
-    discharge_mode: Literal["always", "expensive"] = "always"
-    discharge_hours: int = Field(6, ge=1, le=24)
+    # Accept a grid-charging hour only if the plan gets at least this much cheaper (kr).
+    min_gain: float = Field(0.3, ge=0, le=20)
+    # Added to the spot price for electricity you buy: tariffs, Energinet, VAT (kr/kWh).
+    buy_addon: float = Field(0.5, ge=0, le=10)
+
+    # Solar forecast (Open-Meteo). Location stays in config.json on your own machine.
+    latitude: float | None = Field(None, ge=54, le=58.5)
+    longitude: float | None = Field(None, ge=7.5, le=15.5)
+    planes: list[Plane] = Field(default_factory=lambda: [
+        Plane(name="PV1 øst", kwp=2.0, tilt=35, azimuth=-90),
+        Plane(name="PV2 syd", kwp=4.0, tilt=35, azimuth=0),
+    ])
+    # Plan with only this share of the forecast, so a cloudier day than forecast
+    # doesn't leave the battery empty for the evening peak.
+    solar_factor: float = Field(0.7, ge=0.2, le=1.0)
+
+    # Battery and house
+    battery_kwh: float = Field(7.5, gt=0, le=100)
+    # Max battery charge/discharge power. Check it during the first grid charge and adjust.
+    battery_power_kw: float = Field(4.0, gt=0, le=30)
+    # Used per hour until the app has learned your consumption (needs about 3 days of data).
+    default_daily_kwh: float = Field(30, gt=0, le=200)
+    # Main-fuse guard: no grid charging if it would take total grid import above this.
+    # 3x25 A ≈ 17 kW, 3x20 A ≈ 13.8 kW. Empty = off.
+    max_grid_import_kw: float | None = Field(13.0, gt=0, le=100)
 
     # State-of-charge guards
     charge_stop_soc: int = Field(90, ge=10, le=100)
@@ -127,6 +153,10 @@ class UserConfig(BaseModel):
 
     # Max register writes per local day. Writes that switch grid charging OFF are always allowed.
     write_budget: int = Field(12, ge=2, le=200)
+
+    @property
+    def has_location(self) -> bool:
+        return self.latitude is not None and self.longitude is not None
 
     @model_validator(mode="after")
     def _soc_order(self) -> "UserConfig":

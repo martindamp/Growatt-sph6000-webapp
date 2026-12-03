@@ -3,9 +3,19 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.inverter import (FULL_DAY, REG_AC_CHARGE, REG_BF1_ENABLE, Inverter, State,
-                          decode_time, encode_time, fmt_time, is_safety_write, plan_writes,
-                          state_from_regs)
+from app.inverter import (
+    FULL_DAY,
+    REG_AC_CHARGE,
+    REG_BF1_ENABLE,
+    Inverter,
+    State,
+    decode_time,
+    encode_time,
+    fmt_time,
+    is_safety_write,
+    plan_writes,
+    state_from_regs,
+)
 from app.modbus import SimTransport
 from app.store import Store
 

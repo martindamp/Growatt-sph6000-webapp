@@ -3,7 +3,14 @@ from zoneinfo import ZoneInfo
 
 from app.config import UserConfig, Window
 from app.inverter import State
-from app.scheduler import Latches, Override, decide, update_latches, window_state
+from app.scheduler import (
+    Latches,
+    Override,
+    decide,
+    fuse_overload,
+    update_latches,
+    window_state,
+)
 
 TZ = ZoneInfo("Europe/Copenhagen")
 # Thursday 2026-12-03
@@ -14,8 +21,8 @@ def cfg(**kw):
     return UserConfig(**kw)
 
 
-def d(now=NOW, c=None, soc=50, override=None, price=None, latches=None):
-    return decide(now, c or cfg(), soc, override, price, latches or Latches())[0]
+def d(now=NOW, c=None, soc=50, override=None, price=None, latches=None, overload=False):
+    return decide(now, c or cfg(), soc, override, price, latches or Latches(), overload)[0]
 
 
 def test_default_is_normal():
@@ -46,7 +53,7 @@ def test_override_beats_everything_until_it_expires():
 def test_price_auto_and_suggest_only():
     price = (State.CHARGE, "billigste blok")
     r = d(c=cfg(price_auto=True, price_suggest_only=False), price=price)
-    assert r.state is State.CHARGE and r.source == "spotpris"
+    assert r.state is State.CHARGE and r.source == "plan"
     r = d(c=cfg(price_auto=True, price_suggest_only=True), price=price)
     assert r.state is State.NORMAL and r.suggestion == price
 
@@ -85,3 +92,22 @@ def test_hysteresis():
     assert update_latches(lat, 23, c).reserve
     assert not update_latches(lat, 25, c).reserve
     assert update_latches(lat, None, c) == lat      # unknown SOC keeps the latch
+
+
+def test_fuse_guard_stops_charging_even_manual():
+    r = d(override=Override(State.CHARGE, None), overload=True)
+    assert r.state is State.HOLD and r.source == "sikring"
+    c = cfg(price_auto=True, price_suggest_only=False)
+    assert d(c=c, price=(State.CHARGE, "billig"), overload=True).source == "sikring"
+    assert d(c=c, price=(State.NORMAL, "dyr"), overload=True).state is State.NORMAL
+
+
+def test_fuse_overload_estimate():
+    c = cfg(max_grid_import_kw=13.0, battery_power_kw=4.0)
+    car_night = {"load_w": 11000, "pv_w": 0, "grid_import_w": 11000}
+    assert fuse_overload(car_night, c, charging=False)          # 11 + 4 kW > 13 kW
+    assert not fuse_overload({"load_w": 2000, "pv_w": 0}, c, charging=False)
+    assert fuse_overload({"grid_import_w": 13500}, c, charging=True)
+    assert not fuse_overload({"grid_import_w": 9000, "load_w": 5000}, c, charging=True)
+    assert not fuse_overload(car_night, cfg(max_grid_import_kw=None), charging=False)
+    assert not fuse_overload(None, c, charging=False)

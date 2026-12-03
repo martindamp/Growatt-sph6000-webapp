@@ -80,3 +80,37 @@ def test_live_mode_writes_to_inverter(tmp_path):
 def test_static_page_served(client):
     r = client.get("/")
     assert r.status_code == 200 and "<html" in r.text.lower()
+
+
+def test_plan_endpoint(client, monkeypatch):
+    login(client)
+    from datetime import datetime, timedelta, timezone
+    app = client.app
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+    async def no_fetch(*a, **k):
+        return None
+    monkeypatch.setattr(app.state.prices, "refresh", no_fetch)
+    from app.prices import HourPrice
+    app.state.prices.hours = [HourPrice(now - timedelta(hours=30) + timedelta(hours=i),
+                                        2.0 if i % 24 < 12 else 0.5) for i in range(40)]
+    app.state.prices.fetched_at = now
+    r = client.get("/api/plan").json()
+    future = [h for h in r["hours"] if not h["past"]]
+    assert future and all(h["state"] in ("NORMAL", "HOLD", "CHARGE") for h in future)
+    assert future[-1]["start"] < (now + timedelta(hours=11)).astimezone(app.state.controller.tz).isoformat()
+    assert all(h["state"] is None for h in r["hours"] if h["past"])
+    assert r["solar_source"] == "ingen" and r["load_source"] == "standard"
+    assert r["has_location"] is False and "summary" in r
+
+
+def test_config_accepts_location_and_planes(client):
+    login(client)
+    cfg = client.get("/api/config").json()
+    assert [p["azimuth"] for p in cfg["planes"]] == [-90, 0]
+    cfg["latitude"], cfg["longitude"] = 55.4, 10.4
+    cfg["planes"].append({"name": "vest", "kwp": 1.5, "tilt": 20, "azimuth": 90})
+    assert client.put("/api/config", json=cfg).status_code == 200
+    cfg["latitude"] = 40.0
+    r = client.put("/api/config", json=cfg)
+    assert r.status_code == 422 and "latitude" in r.json()["detail"]
