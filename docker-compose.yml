@@ -1,0 +1,32 @@
+services:
+  # Owns the USB-RS485 adapter and shares it as Modbus-TCP, so your existing
+  # reader script and this app can use the bus at the same time.
+  mbusd:
+    image: 3cky/mbusd:latest
+    restart: unless-stopped
+    devices:
+      - "${SERIAL_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
+    volumes:
+      - ./mbusd/mbusd.conf:/etc/mbusd.conf:ro
+    ports:
+      # Only on this machine: Modbus has no authentication, and anyone who can
+      # reach this port can write to the inverter. Your existing script runs here
+      # and connects to 127.0.0.1:5020.
+      - "127.0.0.1:5020:5020"
+
+  growatt-control:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MODBUS_HOST: mbusd
+      MODBUS_PORT: "5020"
+    volumes:
+      - growatt-data:/data
+    ports:
+      - "8080:8080"
+    depends_on:
+      - mbusd
+
+volumes:
+  growatt-data:

@@ -1,0 +1,12 @@
+# secrets and runtime data – this repository is public
+.env
+data/
+*.db
+config.json
+session.key
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.ruff_cache/

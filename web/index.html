@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#11131a" />
+  <title>Growatt batteristyring</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<main>
+  <!-- Login -->
+  <section id="login-view" class="card login" hidden>
+    <span class="badge">Growatt SPH</span>
+    <h1>Batteristyring</h1>
+    <form id="login-form">
+      <label for="password">Adgangskode</label>
+      <input id="password" type="password" autocomplete="current-password" required />
+      <button type="submit" class="primary">Log ind</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="app-view" hidden>
+    <header class="top">
+      <div>
+        <span class="badge">Growatt SPH</span>
+        <h1>Batteristyring</h1>
+      </div>
+      <div class="top-right">
+        <span id="mode-badge" class="mode"></span>
+        <button id="logout" class="ghost" type="button">Log ud</button>
+      </div>
+    </header>
+
+    <div id="alerts" aria-live="polite"></div>
+
+    <!-- Control -->
+    <section class="card">
+      <h2>Tilstand</h2>
+      <div class="states" role="group" aria-label="Vælg tilstand">
+        <button type="button" class="state" data-state="NORMAL">
+          <span class="swatch s-NORMAL" aria-hidden="true"></span>
+          <span class="state-name">Normal</span>
+          <span class="state-help">Batteriet må aflade</span>
+        </button>
+        <button type="button" class="state" data-state="HOLD">
+          <span class="swatch s-HOLD" aria-hidden="true"></span>
+          <span class="state-name">Hold</span>
+          <span class="state-help">Ingen afladning</span>
+        </button>
+        <button type="button" class="state" data-state="CHARGE">
+          <span class="swatch s-CHARGE" aria-hidden="true"></span>
+          <span class="state-name">Lad fra net</span>
+          <span class="state-help">Køb strøm til batteriet</span>
+        </button>
+      </div>
+      <div class="row">
+        <label for="duration">Varighed ved manuelt valg</label>
+        <select id="duration">
+          <option value="">Indtil jeg ændrer det</option>
+          <option value="30">30 minutter</option>
+          <option value="60" selected>1 time</option>
+          <option value="120">2 timer</option>
+          <option value="180">3 timer</option>
+          <option value="360">6 timer</option>
+        </select>
+        <button id="auto-btn" type="button" class="ghost" hidden>Tilbage til automatik</button>
+      </div>
+      <p id="decision" class="decision" aria-live="polite"></p>
+      <p id="suggestion" class="muted" hidden></p>
+    </section>
+
+    <!-- Live -->
+    <section class="card">
+      <h2>Lige nu</h2>
+      <div class="tiles">
+        <div class="tile"><div class="tile-label">Batteri</div><div class="tile-value" id="t-soc">–</div><div class="tile-sub" id="t-batt"></div></div>
+        <div class="tile"><div class="tile-label">Solceller</div><div class="tile-value" id="t-pv">–</div></div>
+        <div class="tile"><div class="tile-label">Husforbrug</div><div class="tile-value" id="t-load">–</div></div>
+        <div class="tile"><div class="tile-label">Elnet</div><div class="tile-value" id="t-grid">–</div><div class="tile-sub" id="t-grid-sub"></div></div>
+      </div>
+      <p id="live-note" class="muted small"></p>
+    </section>
+
+    <!-- Prices -->
+    <section class="card">
+      <h2>Spotpris og plan</h2>
+      <p class="muted small" id="price-sub">Spotpris pr. time, ekskl. afgifter, nettarif og moms.</p>
+      <ul class="legend" aria-label="Signaturforklaring">
+        <li><span class="key s-CHARGE"></span>Lad fra net</li>
+        <li><span class="key s-HOLD"></span>Hold</li>
+        <li><span class="key s-NORMAL"></span>Normal</li>
+      </ul>
+      <div id="chart" class="chart"></div>
+      <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+      <p id="price-note" class="muted small"></p>
+      <details>
+        <summary>Vis som tabel</summary>
+        <div class="table-wrap"><table id="price-table"><thead><tr><th>Time</th><th>kr/kWh</th><th>Plan</th></tr></thead><tbody></tbody></table></div>
+      </details>
+    </section>
+
+    <!-- Settings -->
+    <section class="card">
+      <h2>Indstillinger</h2>
+      <form id="cfg-form">
+        <fieldset>
+          <legend>Automatik efter spotpris</legend>
+          <label class="check"><input type="checkbox" name="price_auto" /> Slå automatik til</label>
+          <label class="check"><input type="checkbox" name="price_suggest_only" /> Foreslå kun – udfør ikke (anbefales første døgn)</label>
+          <div class="grid2">
+            <label>Ladetimer (billigste sammenhængende blok)
+              <input type="number" name="charge_hours" min="0" max="12" step="1" /></label>
+            <label>Lad kun hvis blokken koster højst (kr/kWh, tom = altid)
+              <input type="number" name="max_charge_price" step="0.05" min="-5" max="20" /></label>
+            <label>Afladning
+              <select name="discharge_mode">
+                <option value="always">Tilladt resten af døgnet</option>
+                <option value="expensive">Kun i de dyreste timer – hold ellers</option>
+              </select></label>
+            <label>Antal dyreste timer med afladning
+              <input type="number" name="discharge_hours" min="1" max="24" step="1" /></label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Batterigrænser</legend>
+          <div class="grid2">
+            <label>Stop netladning ved SOC (%)
+              <input type="number" name="charge_stop_soc" min="10" max="100" step="1" /></label>
+            <label>Reserve – automatik aflader aldrig under (%)
+              <input type="number" name="reserve_soc" min="0" max="90" step="1" /></label>
+            <label>Hysterese (%-point)
+              <input type="number" name="soc_hysteresis" min="1" max="20" step="1" /></label>
+            <label>Maks. skrivninger til inverteren pr. døgn
+              <input type="number" name="write_budget" min="2" max="200" step="1" /></label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Faste tidsvinduer</legend>
+          <p class="muted small">Gælder når der ikke er manuelt valg, og spotpris-automatik er slået fra eller ikke har priser. Første aktive vindue vinder.</p>
+          <div id="windows"></div>
+          <button type="button" id="add-window" class="ghost">+ Tilføj vindue</button>
+        </fieldset>
+
+        <div class="row">
+          <button type="submit" class="primary">Gem indstillinger</button>
+          <span id="cfg-msg" class="muted" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <!-- Inverter -->
+    <section class="card">
+      <h2>Inverter</h2>
+      <dl class="kv" id="inv-kv"></dl>
+      <button id="window-btn" type="button" class="ghost" hidden>Sæt Battery-First vindue til 00:00–23:59</button>
+      <p id="window-msg" class="muted small" role="status"></p>
+    </section>
+
+    <!-- Log -->
+    <section class="card">
+      <h2>Seneste handlinger</h2>
+      <ol id="log" class="log"></ol>
+    </section>
+  </div>
+</main>
+
+<template id="window-row">
+  <div class="win">
+    <div class="days" role="group" aria-label="Ugedage"></div>
+    <div class="win-fields">
+      <label>Fra <input type="time" name="start" required /></label>
+      <label>Til <input type="time" name="end" required /></label>
+      <label>Tilstand
+        <select name="state">
+          <option value="CHARGE">Lad fra net</option>
+          <option value="HOLD">Hold</option>
+          <option value="NORMAL">Normal</option>
+        </select></label>
+      <label>Navn <input type="text" name="label" maxlength="40" placeholder="valgfrit" /></label>
+      <label class="check"><input type="checkbox" name="enabled" /> Aktiv</label>
+      <button type="button" class="ghost remove" aria-label="Fjern vindue">Fjern</button>
+    </div>
+  </div>
+</template>
+
+<script src="app.js"></script>
+</body>
+</html>
