@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from .config import ConfigStore, Settings, UserConfig
+from .eloverblik import Eloverblik
 from .inverter import STATE_LABELS, Inverter, State
 from .modbus import ModbusError, ModbusTcpTransport, SimTransport, Transport
 from .prices import PriceService
@@ -35,6 +36,10 @@ SESSION_DAYS = 30
 
 class Login(BaseModel):
     password: str
+
+
+class TokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=8000)
 
 
 class OverrideIn(BaseModel):
@@ -79,7 +84,8 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
                         dry_run=settings.dry_run, settle_seconds=settings.settle_seconds)
     prices = PriceService(settings.price_area, settings.tz)
     solar = SolarForecast()
-    tariffs = TariffService(settings.tz)
+    eloverblik = Eloverblik.from_env(settings.data_dir)
+    tariffs = TariffService(settings.tz, eloverblik=eloverblik)
     controller = Controller(inverter, prices, store, config, settings.tick_seconds, solar, tariffs)
 
     @asynccontextmanager
@@ -99,6 +105,7 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     app.state.prices = prices
     app.state.solar = solar
     app.state.tariffs = tariffs
+    app.state.eloverblik = eloverblik
     app.state.store = store
     app.state.config = config
 
@@ -208,8 +215,9 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
             "soc0": result.soc0,
             "auto": cfg.price_auto, "suggest_only": cfg.price_suggest_only,
             "buy_addon": cfg.buy_addon, "vat": VAT,
-            "tariffs": tariffs.fetched_at is not None and bool(tariffs.grid),
-            "tariff_error": tariffs.error,
+            "tariffs": tariffs.source_at(now) is not None,
+            "tariff_source": tariffs.source_at(now),
+            "tariff_error": (tariffs.elo_error or (None if tariffs.elo_series else tariffs.error)),
             "solar_source": h.solar_source, "load_source": h.load_source,
             "profile_days": h.profile_days, "has_location": cfg.has_location,
             "solar_factor": cfg.solar_factor,
@@ -231,6 +239,43 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
             return await tariffs.load_companies()
         except (httpx.HTTPError, ValueError) as exc:
             raise HTTPException(502, f"Kunne ikke hente netselskaber: {exc}") from None
+
+    def eloverblik_status():
+        return {
+            "configured": eloverblik.configured,
+            "from_env": eloverblik.from_env_only,
+            "metering_points": eloverblik.metering_points,
+            "fetched_at": tariffs.elo_fetched_at.isoformat() if tariffs.elo_fetched_at else None,
+            "error": tariffs.elo_error,
+            "meter_errors": tariffs.elo_meter_errors,
+            "charges": sorted(({"owner": s.owner, "code": s.code, "name": s.name, "tax": s.tax,
+                                "meters": sorted(s.meters)} for s in tariffs.elo_series),
+                              key=lambda c: (c["owner"], c["code"])),
+        }
+
+    @app.get("/api/eloverblik", dependencies=[Depends(auth)])
+    async def get_eloverblik():
+        return eloverblik_status()
+
+    @app.put("/api/eloverblik/token", dependencies=[Depends(auth)])
+    async def put_eloverblik_token(body: TokenIn):
+        """Write-only: the token is stored on this machine and never sent back."""
+        try:
+            eloverblik.set_token(body.token)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        store.log("info", "Eloverblik-token gemt")
+        await tariffs.refresh(config.config, force=True)
+        await controller.tick()
+        return eloverblik_status()
+
+    @app.delete("/api/eloverblik/token", dependencies=[Depends(auth)])
+    async def delete_eloverblik_token():
+        eloverblik.clear_token()
+        store.log("info", "Eloverblik-token fjernet")
+        await tariffs.refresh(config.config, force=True)
+        await controller.tick()
+        return eloverblik_status()
 
     @app.get("/api/log", dependencies=[Depends(auth)])
     async def get_log(limit: int = 50):

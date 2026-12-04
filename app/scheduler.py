@@ -368,7 +368,7 @@ class Controller:
             "latches": {"full": self.latches.full, "reserve": self.latches.reserve},
             "price_error": self.prices.error,
             "solar_error": self.solar.error,
-            "tariff_error": self.tariffs.error,
+            "tariff_error": (self.tariffs.elo_error or (None if self.tariffs.elo_series else self.tariffs.error)),
             "fuse_until": self.fuse_until.isoformat() if overload else None,
         }
 
@@ -393,7 +393,7 @@ class Controller:
         cfg = self.config.config
         hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
         key = (hour, cfg.model_dump_json(), self.prices.fetched_at, self.solar.fetched_at,
-               self.tariffs.fetched_at)
+               self.tariffs.stamp)
         if self.plan and self.plan.key == key:
             return self.plan
         load_p, pv_p, days = self.store.profile(self.tz, now)

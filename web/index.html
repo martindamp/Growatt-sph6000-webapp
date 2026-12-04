@@ -136,6 +136,19 @@
               <input type="number" name="buy_addon" step="0.05" min="0" max="10" /></label>
           </div>
           <p class="muted small" id="tariff-msg"></p>
+
+          <div class="elo">
+            <h3>Dine egne priser fra DataHub (Eloverblik)</h3>
+            <p class="muted small">Mest præcist: appen henter de tariffer og afgifter, der faktisk er knyttet til dine målepunkter. Opret en token på <strong>eloverblik.dk → Datadeling → Opret token</strong> og indsæt den her. Den gemmes kun på denne maskine og vises aldrig igen.</p>
+            <p id="elo-status" class="small" role="status"></p>
+            <ul id="elo-charges" class="elo-charges small"></ul>
+            <div class="row">
+              <label>Token fra eloverblik.dk
+                <input type="password" id="elo-token" autocomplete="off" spellcheck="false" placeholder="eyJ…" /></label>
+              <button type="button" id="elo-save" class="ghost">Gem token</button>
+              <button type="button" id="elo-clear" class="ghost" hidden>Fjern token</button>
+            </div>
+          </div>
         </fieldset>
 
         <fieldset>

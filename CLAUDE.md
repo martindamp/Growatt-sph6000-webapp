@@ -27,6 +27,13 @@ UI text, README and log messages are Danish; code and comments English.
   tariff + Energinet 40000/41000 + tax EA-001) × 1.25, from public `DatahubPricelist`.
   Grid tariffs are PT1H (Price1..24 = local hours, missing = Price1); Energinet's are P1D.
   `start=` on that dataset filters ValidFrom >= start, not "valid at". No login/token needed.
+- Tariff sources, best first: Eloverblik (`app/eloverblik.py`, the user's own charge links via
+  `getchargelinkswithcharges`; sum of distinct per-kWh charges across all their metering points
+  incl. child meters) → public DatahubPricelist for the chosen grid company → flat `buy_addon`.
+  The public list is only fetched while Eloverblik gives nothing.
+- The Eloverblik refresh token is a secret: `DATA_DIR/eloverblik.token` (0600) or env
+  `ELOVERBLIK_TOKEN`; write-only over the API, never logged, never in config.json. Tests use
+  made-up metering point IDs: never put the user's real IDs in the repo.
 - Fuse guard (`fuse_overload`) blocks CHARGE for 30 min, manual included.
 - The browser must not decide the clock: server sends local-time ISO strings, `web/app.js`
   reads HH:MM from them (`hhmm`, `hourOf`).

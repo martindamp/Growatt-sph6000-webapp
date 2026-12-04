@@ -114,3 +114,20 @@ def test_config_accepts_location_and_planes(client):
     cfg["latitude"] = 40.0
     r = client.put("/api/config", json=cfg)
     assert r.status_code == 422 and "latitude" in r.json()["detail"]
+
+
+def test_eloverblik_token_is_write_only(client):
+    from tests.test_eloverblik import CHARGES, TOKEN, mock
+    login(client)
+    calls = []
+    client.app.state.eloverblik.client = mock(calls, charges=CHARGES)
+    assert client.get("/api/eloverblik").json()["configured"] is False
+    assert client.put("/api/eloverblik/token", json={"token": "x" * 30}).status_code == 422
+    r = client.put("/api/eloverblik/token", json={"token": TOKEN})
+    assert r.status_code == 200 and TOKEN not in r.text
+    st = client.get("/api/eloverblik").json()
+    assert st["configured"] and len(st["metering_points"]) == 3 and TOKEN not in str(st)
+    assert {c["code"] for c in st["charges"]} >= {"C", "41000", "EA-002"}
+    assert TOKEN not in str(client.get("/api/config").json())
+    assert all(TOKEN not in e["message"] for e in client.get("/api/log").json())
+    assert client.delete("/api/eloverblik/token").json()["configured"] is False

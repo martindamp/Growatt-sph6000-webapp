@@ -357,6 +357,7 @@ function renderChart() {
       head.append(k, `${label} · ${hhmm(b.start)}`);
       const rows = [make("div", "tv", `${fmt(val(b))} kr/kWh`), head];
       if (b.parts) {
+        rows.push(make("div", null, plan.tariff_source === "eloverblik" ? "Tariffer fra dine målepunkter (DataHub)" : "Tariffer fra netselskabets prisliste"));
         const p = b.parts;
         rows.push(make("div", null, `Spot ${fmt(b.price)} + nettarif ${fmt(p.grid)} + Energinet ${fmt(p.energinet)}`),
           make("div", null, `+ elafgift ${fmt(p.tax, nf3)} + elhandler ${fmt(p.supplier)}, + ${nf0.format(plan.vat * 100)} % moms`));
@@ -410,7 +411,8 @@ function renderChart() {
   if (!plan.auto) notes.push("Automatikken er slået fra – farverne viser hvad den ville gøre.");
   else if (plan.suggest_only) notes.push("Foreslå-kun: planen vises, men udføres ikke.");
   if (plan.solar_error) notes.push(plan.solar_error);
-  if (plan.tariff_error) notes.push(`${plan.tariff_error} Bruger det faste tillæg indtil videre.`);
+  if (plan.tariff_source === "eloverblik") notes.push("Tariffer og afgifter hentet fra dine egne målepunkter i DataHub.");
+  if (plan.tariff_error) notes.push(`${plan.tariff_error}${plan.tariffs ? "" : " Bruger det faste tillæg indtil videre."}`);
   else if (!plan.tariffs) notes.push("Vælg dit netselskab under Indstillinger, så planen kender de rigtige tariffer.");
   text($("#plan-note"), notes.join(" "));
   text($("#plan-sub"), `Hvad en købt kWh koster pr. time (spotpris ${plan.area}${plan.tariffs ? " + tariffer, afgift og moms" : " + fast tillæg"}). Stiplede linjer: reserve og netladegrænse.`);
@@ -525,6 +527,47 @@ function readForm() {
   return out;
 }
 
+// ---------------------------------------------------------------- eloverblik
+const GLN_NAMES = { "5790000432752": "Energinet" };  // others come from the company list
+function renderEloverblik(st) {
+  const status = $("#elo-status");
+  status.className = "small";
+  const names = Object.fromEntries((companies || []).map((c) => [c.gln, c.name]));
+  if (!st.configured) {
+    text(status, "Ingen token – bruger netselskabet valgt ovenfor.");
+  } else if (st.error) {
+    status.className = "small err";
+    text(status, `${st.error} Indtil da bruges netselskabet valgt ovenfor.`);
+  } else if (st.fetched_at) {
+    text(status, `Forbundet${st.from_env ? " (token fra .env)" : ""}: ${st.metering_points.length} målepunkter, hentet ${fmtStamp(st.fetched_at, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}. Planen bruger disse tariffer:`);
+  } else {
+    text(status, "Token gemt – henter …");
+  }
+  $("#elo-charges").replaceChildren(...(st.charges || []).map((c) =>
+    make("li", null, `${c.name} (${c.code}) – ${GLN_NAMES[c.owner] || names[c.owner] || `netselskab ${c.owner}`}`)));
+  for (const e of st.meter_errors || []) $("#elo-charges").append(make("li", null, `Fejl: ${e}`));
+  $("#elo-clear").hidden = !st.configured || st.from_env;
+}
+async function refreshEloverblik() {
+  try { renderEloverblik(await api("/api/eloverblik")); } catch { /* status shown elsewhere */ }
+}
+$("#elo-save").addEventListener("click", async () => {
+  const input = $("#elo-token");
+  const token = input.value.trim();
+  if (!token) return input.focus();
+  text($("#elo-status"), "Gemmer og henter fra Eloverblik …");
+  try {
+    renderEloverblik(await api("/api/eloverblik/token", { method: "PUT", body: JSON.stringify({ token }) }));
+    input.value = "";
+    refreshPlan(); refreshLog();
+  } catch (e) { $("#elo-status").className = "small err"; text($("#elo-status"), `Ikke gemt: ${e.message}`); }
+});
+$("#elo-clear").addEventListener("click", async () => {
+  if (!confirm("Fjern Eloverblik-token fra denne maskine?")) return;
+  renderEloverblik(await api("/api/eloverblik/token", { method: "DELETE" }));
+  refreshPlan(); refreshLog();
+});
+
 $("#cfg-form").elements.grid_gln.addEventListener("change", (e) => fillTariffs(e.target.value, null));
 
 $("#add-plane").addEventListener("click", () => {
@@ -569,7 +612,7 @@ async function start() {
   } catch { return; }
   showApp();
   try { fillForm(await api("/api/config")); } catch { /* shown via status */ }
-  loadCompanies();
+  loadCompanies().then(refreshEloverblik);
   refreshPlan();
   refreshLog();
   timers = [

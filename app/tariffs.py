@@ -10,6 +10,10 @@ What you pay for a kWh bought in a given hour:
     (spot + supplier add-on + grid tariff + Energinet tariffs + electricity tax) × 1.25
 
 The supplier's own add-on is in no public register: it comes from the settings.
+
+Sources, best first: your own charges from DataHub via Eloverblik (`eloverblik.py`, needs
+a token you create), this public price list for the grid company chosen in the settings,
+and finally a flat add-on.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .config import UserConfig
+from .eloverblik import ChargeSeries, Eloverblik, EloverblikError
 
 API_URL = "https://api.energidataservice.dk/dataset/DatahubPricelist"
 ENERGINET_GLN = "5790000432752"
@@ -115,6 +120,17 @@ class TariffService:
     companies_at: datetime | None = None
     _key: tuple | None = None
     _retry_after: datetime | None = None
+    eloverblik: Eloverblik | None = None
+    elo_series: list[ChargeSeries] = field(default_factory=list)
+    elo_fetched_at: datetime | None = None
+    elo_error: str | None = None
+    elo_meter_errors: list[str] = field(default_factory=list)
+    _elo_retry: datetime | None = None
+
+    @property
+    def stamp(self) -> tuple:
+        """Changes whenever new tariff data arrives (part of the plan's cache key)."""
+        return (self.fetched_at, self.elo_fetched_at)
 
     def _client(self) -> httpx.AsyncClient:
         return self.client or httpx.AsyncClient(timeout=30, headers={"User-Agent": "growatt-control"})
@@ -124,8 +140,35 @@ class TariffService:
         resp.raise_for_status()
         return resp.json().get("records", [])
 
-    async def refresh(self, cfg: UserConfig, now: datetime | None = None) -> None:
+    async def refresh(self, cfg: UserConfig, now: datetime | None = None, force: bool = False) -> None:
         now = now or datetime.now(timezone.utc)
+        await self._refresh_eloverblik(now, force)
+        if not self.elo_series:  # the public price list is only the fallback
+            await self._refresh_public(cfg, now)
+
+    async def _refresh_eloverblik(self, now: datetime, force: bool = False) -> None:
+        if self.eloverblik is None or not self.eloverblik.configured:
+            self.elo_series, self.elo_fetched_at, self.elo_error, self.elo_meter_errors = [], None, None, []
+            return
+        if not force:
+            if self.elo_fetched_at and now - self.elo_fetched_at < REFRESH:
+                return
+            if self._elo_retry and now < self._elo_retry:
+                return
+        local = now.astimezone(self.tz)
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        try:
+            series, errors = await self.eloverblik.charges(start, start + timedelta(days=3), now)
+        except EloverblikError as exc:
+            self.elo_error, self._elo_retry = str(exc), now + timedelta(minutes=15)
+            return
+        self.elo_meter_errors = errors
+        if not series:
+            self.elo_error, self._elo_retry = "Eloverblik gav ingen tariffer for dine målepunkter.", now + timedelta(hours=1)
+            return
+        self.elo_series, self.elo_fetched_at, self.elo_error, self._elo_retry = series, now, None, None
+
+    async def _refresh_public(self, cfg: UserConfig, now: datetime) -> None:
         key = (cfg.grid_gln, cfg.grid_tariff_code)
         if not all(key):
             self.grid, self.energinet, self.fetched_at, self.error, self._key = [], {}, None, None, None
@@ -146,7 +189,9 @@ class TariffService:
                 "sort": "ValidFrom desc", "limit": "60"})
         except (httpx.HTTPError, ValueError) as exc:
             self._key, self._retry_after = key, now + timedelta(minutes=15)
-            self.error = f"Kunne ikke hente tariffer: {exc}"
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            self.error = ("Kunne ikke hente tariffer fra Energi Data Service"
+                          + (f" (HTTP {status})." if status else f" ({type(exc).__name__})."))
             return
         finally:
             if self.client is None:
@@ -174,8 +219,31 @@ class TariffService:
         self.companies, self.companies_at = plain_tariffs(records, now), now
         return self.companies
 
+    def _eloverblik_parts(self, t: datetime) -> dict[str, float] | None:
+        parts = {"grid": 0.0, "energinet": 0.0, "tax": 0.0}
+        found = False
+        for s in self.elo_series:
+            factor = s.factor_at(t)
+            price = s.price_at(t) if factor else None
+            if price is None:
+                continue
+            found = True
+            kind = "tax" if s.tax else "energinet" if s.owner == ENERGINET_GLN else "grid"
+            parts[kind] += price * factor
+        return parts if found else None
+
+    def source_at(self, t: datetime) -> str | None:
+        if self._eloverblik_parts(t) is not None:
+            return "eloverblik"
+        if self.grid and price_at(self.grid, t, self.tz) is not None:
+            return "offentlig"
+        return None
+
     def breakdown(self, t: datetime, cfg: UserConfig) -> dict[str, float] | None:
         """kr/kWh excl. VAT for hour `t`, or None if the tariffs aren't known."""
+        parts = self._eloverblik_parts(t)
+        if parts is not None:
+            return {**parts, "supplier": cfg.supplier_addon}
         grid = price_at(self.grid, t, self.tz) if self.grid else None
         if grid is None:
             return None

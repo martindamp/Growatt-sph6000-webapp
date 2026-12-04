@@ -89,7 +89,7 @@ def test_fetch_error_falls_back_and_backs_off():
     svc = TariffService(TZ, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     cfg = UserConfig(grid_gln=GLN, grid_tariff_code="DT_C_01", buy_addon=0.5)
     asyncio.run(svc.refresh(cfg, utc(2026, 12, 4, 8)))
-    assert "tariffer" in svc.error and svc.buy_price(utc(2026, 12, 4, 16), 1.0, cfg) == 1.5
+    assert "HTTP 503" in svc.error and "http" not in svc.error.split("(")[0].lower() and svc.buy_price(utc(2026, 12, 4, 16), 1.0, cfg) == 1.5
     asyncio.run(svc.refresh(cfg, utc(2026, 12, 4, 8, 5)))
     assert len(calls) == 1
 
