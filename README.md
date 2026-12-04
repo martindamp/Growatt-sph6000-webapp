@@ -32,7 +32,7 @@ Register 1044 (priority mode) skrives aldrig, fordi en skrivning dertil også sl
 ```
 USB-RS485 ──► mbusd (container) ──► Modbus-TCP 127.0.0.1:5020
                                      ├── dit eksisterende læse-script
-                                     └── growatt-control  ──► http://<pi>:8080
+                                     └── growatt-control  ──► http://<server>:8080
 ```
 
 **Hvorfor mbusd?** Modbus RTU er *single-master*, og en seriel port kan kun ejes af én proces.
@@ -48,7 +48,7 @@ Gør dette **før** appen må skrive:
    alligevel og giver uforklarlige konflikter.
 3. **Sæt "AC charge stop SOC" (register 1091) i ShinePhone** til fx 95–100 %. Det er inverterens
    egen sikring, hvis appen skulle gå ned midt i en ladning.
-4. Docker og Docker Compose på din server/Pi (amd64, arm64 og arm/v7 understøttes).
+4. Docker og Docker Compose på din server, fx en gammel laptop med Ubuntu (amd64, arm64 og arm/v7 understøttes).
 
 ## Ibrugtagning
 
@@ -126,7 +126,7 @@ Får du fejl: se [Fejlfinding](#fejlfinding).
 docker compose up -d --build
 ```
 
-Åbn `http://<din-pi>:8080`. Klik dig gennem Normal, Hold og Lad, og slå gerne automatikken til.
+Åbn `http://<din-server>:8080`. Klik dig gennem Normal, Hold og Lad, og slå gerne automatikken til.
 Under **Seneste handlinger** står præcis hvilke registre, der *ville* være skrevet (gule linjer).
 
 ### 6. Slå skrivning til
