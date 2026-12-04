@@ -178,9 +178,15 @@ Ovenpå kommer vagterne:
 Hver time (og når der kommer nye priser, ny prognose eller nye indstillinger) lægges en plan
 for de næste 36 timer. For hver time kender planen:
 
-- **pris**: spotpris fra Energi Data Service (`DayAheadPrices`, gratis, ingen nøgle), midlet pr.
-  time, plus dit **tillæg** (nettarif, afgift, moms). Timer uden offentliggjort pris gættes ud
-  fra samme time dagen før. Der lades aldrig fra nettet i en gættet time.
+- **pris**: hvad en købt kWh faktisk koster i den time:
+  `(spot + elhandlerens tillæg + nettarif + Energinets tariffer + elafgift) × 1,25`.
+  Spotprisen kommer fra Energi Data Service (`DayAheadPrices`), tarifferne og elafgiften fra
+  `DatahubPricelist`, begge offentlige uden login. Du vælger blot dit netselskab under
+  **Indstillinger → Elpris**; nettariffen er tidsdelt (dyrest kl. 17–21), og det trækker
+  batteriets afladning hen i spidslasten. Elhandlerens tillæg står kun i din elaftale, så det
+  taster du selv. Er der intet netselskab valgt, bruges et fast tillæg. Timer uden
+  offentliggjort spotpris gættes ud fra samme time dagen før, og der lades aldrig fra nettet
+  i en gættet time.
 - **sol**: prognose fra [Open-Meteo](https://open-meteo.com) for hver panelflade (gratis, ingen
   nøgle), ganget med en sikkerhedsfaktor (standard 70 %), så en gråere dag end lovet ikke
   efterlader batteriet tomt til aftenen. Uden prognose bruges de seneste dages målte sol.
@@ -253,6 +259,7 @@ Live-registrene er ikke bekræftet på en 6000TL3 BH-UP. Registerscannet viser d
 | "Kan ikke forbinde til Modbus-TCP" | `docker compose logs mbusd`. Er adapteren mappet rigtigt (`SERIAL_DEVICE`)? Har dit gamle script stadig porten åben? |
 | CRC-fejl/timeouts i soak-testen | Hæv `wait` til 1000 og `pause` til 200 i `mbusd/mbusd.conf`. Hjælper det ikke, så sæt [modbus-proxy](https://github.com/tiagocoutinho/modbus-proxy) foran mbusd, og lad begge programmer bruge den. |
 | SOC vises som "–" | Input 1014 giver ikke 0–100 på din firmware. Se scannet og ret `read_live()` i `app/inverter.py`. |
+| "Kunne ikke hente tariffer" | Energi Data Service svarede ikke. Planen bruger det faste tillæg og prøver igen om 15 min. Tarifferne hentes ellers hver 6. time. |
 | Ingen solprognose | Er positionen indtastet? Open-Meteo tillader 10.000 kald/døgn pr. IP; appen henter én gang i timen pr. panelflade. Uden prognose bruges dine målte soltimer. |
 | Planen lader ikke, selvom natten er billig | Prisforskellen dækker ikke batteriets tab + *min. besparelse*, eller solen fylder batteriet i morgen. Se grundene i grafens tooltip. |
 | "write-budget er brugt" | Hæv grænsen under Indstillinger, eller find ud af hvorfor der skiftes så ofte (loggen). |
@@ -280,4 +287,5 @@ APP_PASSWORD=dev-dev-dev MODBUS_HOST=sim DATA_DIR=./data uvicorn --factory app.m
 - [8none1 SPH registers](https://github.com/8none1/growatt_sph_nodered/blob/main/registers.md)
 - [3cky/mbusd](https://github.com/3cky/mbusd)
 - [Energi Data Service – DayAheadPrices](https://www.energidataservice.dk/guides/api-guides)
+- [Energi Data Service – DatahubPricelist](https://www.energidataservice.dk/tso-electricity/DatahubPricelist) – nettariffer, Energinets tariffer og elafgift
 - [Open-Meteo Forecast API](https://open-meteo.com/en/docs) – `global_tilted_irradiance` pr. panelflade

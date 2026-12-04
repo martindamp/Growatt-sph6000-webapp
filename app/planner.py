@@ -46,6 +46,11 @@ class Hour:
     pv: float                # expected solar kWh this hour
     load: float              # expected house consumption kWh this hour
     estimated: bool = False  # price guessed from the same hour a day earlier
+    buy: float | None = None # full price of a bought kWh (kr incl. tariffs, tax, VAT);
+                             # None = spot + the plan's flat add-on
+
+    def cost(self, addon: float) -> float:
+        return self.buy if self.buy is not None else self.price + addon
 
 
 @dataclass(frozen=True)
@@ -104,11 +109,11 @@ def simulate(hours: list[Hour], states: list[State], bat: Battery, soc0: float,
             rest = h.pv - ch_pv
             imp = max(0.0, h.load - rest) + ch_grid
             exp = max(0.0, rest - h.load)
-        cost += imp * (h.price + addon)       # exported solar is worth 0 by design
+        cost += imp * h.cost(addon)           # exported solar is worth 0 by design
         socs.append(100 * e / cap)
         gin.append(imp)
         gout.append(exp)
-    terminal = median(h.price + addon for h in hours) * ETA if hours else 0.0
+    terminal = median(h.cost(addon) for h in hours) * ETA if hours else 0.0
     cost -= max(0.0, e - e_min) * terminal
     return _Sim(cost, socs, gin, gout)
 
@@ -118,7 +123,7 @@ def _allocate_discharge(hours, states, bat, soc0, addon) -> tuple[list[State], f
     states = list(states)
     best = simulate(hours, states, bat, soc0, addon).cost
     order = sorted((i for i, h in enumerate(hours) if h.pv < h.load and states[i] is State.HOLD),
-                   key=lambda i: (-hours[i].price, i))
+                   key=lambda i: (-hours[i].cost(addon), i))
     for i in order:
         states[i] = State.NORMAL
         c = simulate(hours, states, bat, soc0, addon).cost
@@ -160,7 +165,7 @@ def plan(hours: list[Hour], bat: Battery, soc0: float | None, addon: float = 0.5
     last = len(hours) - TAIL_HOURS
     candidates = sorted((i for i, h in enumerate(hours)
                          if h.pv < h.load and not h.estimated and i < last),
-                        key=lambda i: (hours[i].price, i))
+                        key=lambda i: (hours[i].cost(addon), i))
     for i in candidates:
         trial = [State.CHARGE if j in charges | {i} else s for j, s in enumerate(base)]
         t_states, t_cost = _allocate_discharge(hours, trial, bat, soc0, addon)

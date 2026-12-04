@@ -90,6 +90,7 @@ function renderAlerts(s) {
   for (const w of (s.inverter && s.inverter.warnings) || []) add("warn", w);
   if (s.live_error) add("warn", `Live-data kunne ikke læses: ${s.live_error}`);
   if (s.price_error) add("warn", s.price_error);
+  if (s.tariff_error) add("warn", s.tariff_error);
   if (s.fuse_until) add("warn", `Netladning er sat på pause til kl. ${hhmm(s.fuse_until)} for ikke at overbelaste hovedsikringen.`);
   if (s.backoff_until) add("warn", `En skrivning fejlede. Automatikken prøver igen kl. ${hhmm(s.backoff_until)}.`);
   if (s.budget && s.budget.used >= s.budget.limit)
@@ -223,6 +224,7 @@ function svgText(cls, x, yy, value, anchor = "start") {
   return t;
 }
 const nf1 = new Intl.NumberFormat("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const nf3 = new Intl.NumberFormat("da-DK", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 const fmt = (v, f = nf2) => (v == null ? "–" : f.format(v));
 
 function axis(root, scale, ticks, x0, x1, label) {
@@ -246,6 +248,7 @@ function renderChart() {
   box.classList.remove("loading");
   box.replaceChildren();
   const bars = (plan && plan.hours || []).filter((h) => h.price != null);
+  const val = (b) => (b.buy != null ? b.buy : b.price);
   if (!bars.length) {
     box.append(make("p", "muted", plan && plan.price_error ? plan.price_error : "Ingen priser endnu."));
     return;
@@ -267,14 +270,14 @@ function renderChart() {
     "aria-label": "Plan pr. time: spotpris med tilstand, sol og forbrug, og batteriets ladning. Se tabelvisningen for alle værdier." });
 
   // 1. price
-  const prices = bars.map((b) => b.price);
+  const prices = bars.map(val);
   const pt = ticksFor(Math.min(0, ...prices), Math.max(0.01, ...prices), 4);
   const yP = (v) => P[0].t + P[0].h - ((v - pt[0]) / (pt[pt.length - 1] - pt[0])) * P[0].h;
-  axis(root, yP, pt, m.l, W - m.r, "Spotpris, kr/kWh");
+  axis(root, yP, pt, m.l, W - m.r, plan.tariffs ? "Købspris inkl. tarif, afgift og moms, kr/kWh" : "Købspris (spot + fast tillæg), kr/kWh");
   if (pt[0] !== 0) root.append(svg("line", { class: "baseline", x1: m.l, x2: W - m.r, y1: Math.round(yP(0)) + 0.5, y2: Math.round(yP(0)) + 0.5 }));
   const priceBars = bars.map((b, i) => {
     const fill = b.past || !b.state ? "var(--c-past)" : `var(--c-${b.state})`;
-    const p = svg("path", { class: "bar", d: barPath(x(i) + (band - bw) / 2, yP(0), yP(b.price), bw), fill });
+    const p = svg("path", { class: "bar", d: barPath(x(i) + (band - bw) / 2, yP(0), yP(val(b)), bw), fill });
     root.append(p);
     return p;
   });
@@ -344,7 +347,7 @@ function renderChart() {
   bars.forEach((b, i) => {
     const label = b.past ? "Tidligere" : LABELS[b.state] || "–";
     const hit = svg("rect", { class: "hit", x: x(i), y: P[0].t, width: band, height: P[2].t + P[2].h - P[0].t, tabindex: 0,
-      "aria-label": `${hhmm(b.start)}: ${fmt(b.price)} kr/kWh, ${label}, sol ${fmt(b.pv, nf1)} kWh, forbrug ${fmt(b.load, nf1)} kWh` +
+      "aria-label": `${hhmm(b.start)}: ${fmt(val(b))} kr/kWh, ${label}, sol ${fmt(b.pv, nf1)} kWh, forbrug ${fmt(b.load, nf1)} kWh` +
         (b.soc != null ? `, batteri ${nf0.format(b.soc)} %` : "") });
     const show = (ev) => {
       priceBars[i].classList.add("active");
@@ -352,12 +355,16 @@ function renderChart() {
       const head = make("div", "tl");
       const k = make("span", "k"); k.style.background = b.past || !b.state ? "var(--c-past)" : `var(--c-${b.state})`;
       head.append(k, `${label} · ${hhmm(b.start)}`);
-      const rows = [
-        make("div", "tv", `${fmt(b.price)} kr/kWh`),
-        head,
-        make("div", null, `Købspris inkl. tillæg ${fmt(b.buy)} kr/kWh`),
-        make("div", null, `Sol ${fmt(b.pv, nf1)} · forbrug ${fmt(b.load, nf1)} kWh${b.past ? " (målt)" : ""}`),
-      ];
+      const rows = [make("div", "tv", `${fmt(val(b))} kr/kWh`), head];
+      if (b.parts) {
+        const p = b.parts;
+        rows.push(make("div", null, `Spot ${fmt(b.price)} + nettarif ${fmt(p.grid)} + Energinet ${fmt(p.energinet)}`),
+          make("div", null, `+ elafgift ${fmt(p.tax, nf3)} + elhandler ${fmt(p.supplier)}, + ${nf0.format(plan.vat * 100)} % moms`));
+      } else {
+        rows.push(make("div", null, `Spot ${fmt(b.price)} + fast tillæg ${fmt(plan.buy_addon)}`));
+      }
+      rows.push(
+        make("div", null, `Sol ${fmt(b.pv, nf1)} · forbrug ${fmt(b.load, nf1)} kWh${b.past ? " (målt)" : ""}`));
       if (b.soc != null) rows.push(make("div", null, `Batteri ${nf0.format(b.soc)} % ved timens slut`));
       if (b.grid_out > 0.05) rows.push(make("div", null, `Sælger ${nf1.format(b.grid_out)} kWh (batteriet er fuldt)`));
       if (b.reason) rows.push(make("div", "reason", b.reason));
@@ -382,7 +389,8 @@ function renderChart() {
   $("#plan-table tbody").replaceChildren(...bars.map((b) => {
     const tr = document.createElement("tr");
     tr.append(make("td", null, `${b.start.slice(0, 10) === today ? "i dag" : "i morgen"} ${hhmm(b.start)}`),
-      make("td", null, fmt(b.price)), make("td", null, b.past ? "(tidligere)" : LABELS[b.state]),
+      make("td", null, fmt(val(b))), make("td", null, fmt(b.price)),
+      make("td", null, b.past ? "(tidligere)" : LABELS[b.state]),
       make("td", null, fmt(b.pv, nf1)), make("td", null, fmt(b.load, nf1)),
       make("td", null, b.soc == null ? "–" : nf0.format(b.soc)), make("td", null, b.reason || ""));
     return tr;
@@ -402,8 +410,10 @@ function renderChart() {
   if (!plan.auto) notes.push("Automatikken er slået fra – farverne viser hvad den ville gøre.");
   else if (plan.suggest_only) notes.push("Foreslå-kun: planen vises, men udføres ikke.");
   if (plan.solar_error) notes.push(plan.solar_error);
+  if (plan.tariff_error) notes.push(`${plan.tariff_error} Bruger det faste tillæg indtil videre.`);
+  else if (!plan.tariffs) notes.push("Vælg dit netselskab under Indstillinger, så planen kender de rigtige tariffer.");
   text($("#plan-note"), notes.join(" "));
-  text($("#plan-sub"), `Spotpris ${plan.area} pr. time, ekskl. tillæg (${fmt(plan.buy_addon)} kr/kWh). Stiplede linjer: reserve og netladegrænse.`);
+  text($("#plan-sub"), `Hvad en købt kWh koster pr. time (spotpris ${plan.area}${plan.tariffs ? " + tariffer, afgift og moms" : " + fast tillæg"}). Stiplede linjer: reserve og netladegrænse.`);
 }
 
 async function refreshPlan() {
@@ -441,12 +451,46 @@ function planeRow(p) {
   return node;
 }
 
-const NUMS = ["min_gain", "buy_addon", "solar_factor", "battery_kwh", "battery_power_kw",
+const NUMS = ["min_gain", "buy_addon", "supplier_addon", "solar_factor", "battery_kwh", "battery_power_kw",
   "default_daily_kwh", "charge_stop_soc", "reserve_soc", "soc_hysteresis", "write_budget"];
 const OPTIONAL = ["latitude", "longitude", "max_grid_import_kw"];  // empty = null
 
+let companies = null;
+function fillTariffs(gln, code) {
+  const f = $("#cfg-form");
+  const sel = f.elements.grid_tariff_code;
+  const c = (companies || []).find((x) => x.gln === gln);
+  const opts = c ? c.tariffs : (code ? [{ code, note: code }] : []);
+  sel.replaceChildren(...opts.map((t) => { const o = make("option", null, `${t.note} (${t.code})`); o.value = t.code; return o; }));
+  sel.disabled = !opts.length;
+  if (code && opts.some((t) => t.code === code)) sel.value = code;
+}
+function fillCompanies(cfg) {
+  const sel = $("#cfg-form").elements.grid_gln;
+  const none = make("option", null, "Intet valgt – brug fast tillæg"); none.value = "";
+  const list = companies || [];
+  const opts = list.map((c) => { const o = make("option", null, c.name); o.value = c.gln; return o; });
+  if (cfg.grid_gln && !list.some((c) => c.gln === cfg.grid_gln)) {
+    const o = make("option", null, `GLN ${cfg.grid_gln}`); o.value = cfg.grid_gln; opts.push(o);
+  }
+  sel.replaceChildren(none, ...opts);
+  sel.value = cfg.grid_gln || "";
+  fillTariffs(cfg.grid_gln, cfg.grid_tariff_code);
+}
+async function loadCompanies() {
+  try {
+    companies = await api("/api/tariffs/companies");
+    text($("#tariff-msg"), "");
+  } catch (e) {
+    if (e.message === "unauthorized") return;
+    text($("#tariff-msg"), `${e.message}. Prøv igen senere.`);
+  }
+  if (config) fillCompanies(config);
+}
+
 function fillForm(cfg) {
   config = cfg;
+  fillCompanies(cfg);
   const f = $("#cfg-form");
   for (const k of ["price_auto", "price_suggest_only"]) f.elements[k].checked = cfg[k];
   for (const k of [...NUMS, ...OPTIONAL]) f.elements[k].value = cfg[k] ?? "";
@@ -476,8 +520,12 @@ function readForm() {
   };
   for (const k of NUMS) out[k] = Number(f.elements[k].value);
   for (const k of OPTIONAL) out[k] = f.elements[k].value === "" ? null : Number(f.elements[k].value);
+  out.grid_gln = f.elements.grid_gln.value || null;
+  out.grid_tariff_code = out.grid_gln ? f.elements.grid_tariff_code.value || null : null;
   return out;
 }
+
+$("#cfg-form").elements.grid_gln.addEventListener("change", (e) => fillTariffs(e.target.value, null));
 
 $("#add-plane").addEventListener("click", () => {
   $("#planes").append(planeRow({ name: "", kwp: 1, tilt: 35, azimuth: 0 }));
@@ -521,6 +569,7 @@ async function start() {
   } catch { return; }
   showApp();
   try { fillForm(await api("/api/config")); } catch { /* shown via status */ }
+  loadCompanies();
   refreshPlan();
   refreshLog();
   timers = [

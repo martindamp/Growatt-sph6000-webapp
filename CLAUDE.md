@@ -23,6 +23,10 @@ UI text, README and log messages are Danish; code and comments English.
 - Open-Meteo radiation is the mean of the PRECEDING hour: value stamped T → hour T−1h.
   Azimuth 0 = south, −90 = east.
 - The user's location lives only in `config.json` on their machine; never commit one.
+- Buy price per hour (`tariffs.TariffService.buy_price`): (spot + supplier add-on + grid
+  tariff + Energinet 40000/41000 + tax EA-001) × 1.25, from public `DatahubPricelist`.
+  Grid tariffs are PT1H (Price1..24 = local hours, missing = Price1); Energinet's are P1D.
+  `start=` on that dataset filters ValidFrom >= start, not "valid at". No login/token needed.
 - Fuse guard (`fuse_overload`) blocks CHARGE for 30 min, manual included.
 - The browser must not decide the clock: server sends local-time ISO strings, `web/app.js`
   reads HH:MM from them (`hhmm`, `hourOf`).

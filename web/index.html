@@ -103,7 +103,7 @@
       <p id="plan-note" class="muted small"></p>
       <details>
         <summary>Vis som tabel</summary>
-        <div class="table-wrap"><table id="plan-table"><thead><tr><th>Time</th><th>Spot kr/kWh</th><th>Plan</th><th>Sol kWh</th><th>Forbrug kWh</th><th>SOC %</th><th>Hvorfor</th></tr></thead><tbody></tbody></table></div>
+        <div class="table-wrap"><table id="plan-table"><thead><tr><th>Time</th><th>Købspris kr/kWh</th><th>Spot</th><th>Plan</th><th>Sol kWh</th><th>Forbrug kWh</th><th>SOC %</th><th>Hvorfor</th></tr></thead><tbody></tbody></table></div>
       </details>
     </section>
 
@@ -117,11 +117,25 @@
           <label class="check"><input type="checkbox" name="price_auto" /> Slå automatik til</label>
           <label class="check"><input type="checkbox" name="price_suggest_only" /> Foreslå kun – udfør ikke (anbefales første døgn)</label>
           <div class="grid2">
-            <label>Tillæg til spotpris når du køber (kr/kWh: nettarif, afgift, moms)
-              <input type="number" name="buy_addon" step="0.05" min="0" max="10" /></label>
             <label>Lad kun fra net hvis det sparer mindst (kr pr. time)
               <input type="number" name="min_gain" step="0.05" min="0" max="20" /></label>
           </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Elpris: netselskab og tillæg</legend>
+          <p class="muted small">Tariffer og elafgift hentes fra Energi Data Service (offentlige data, intet login). Dit netselskab står på elregningen.</p>
+          <div class="grid2">
+            <label>Netselskab
+              <select name="grid_gln"><option value="">Henter liste …</option></select></label>
+            <label>Tarif (normalt "Nettarif C" for en villa)
+              <select name="grid_tariff_code"></select></label>
+            <label>Elhandlerens tillæg til spotpris (kr/kWh ekskl. moms – fra din elaftale)
+              <input type="number" name="supplier_addon" step="0.01" min="-1" max="5" /></label>
+            <label>Uden netselskab: fast tillæg til spotpris (kr/kWh inkl. alt)
+              <input type="number" name="buy_addon" step="0.05" min="0" max="10" /></label>
+          </div>
+          <p class="muted small" id="tariff-msg"></p>
         </fieldset>
 
         <fieldset>

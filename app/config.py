@@ -122,7 +122,14 @@ class UserConfig(BaseModel):
     price_suggest_only: bool = True
     # Accept a grid-charging hour only if the plan gets at least this much cheaper (kr).
     min_gain: float = Field(0.3, ge=0, le=20)
-    # Added to the spot price for electricity you buy: tariffs, Energinet, VAT (kr/kWh).
+    # Grid company (GLN) and its tariff code in DatahubPricelist. With both set, the plan
+    # uses the real price per hour: (spot + supplier add-on + tariffs + tax) × VAT.
+    grid_gln: str | None = Field(None, pattern=r"^\d{13}$")
+    grid_tariff_code: str | None = Field(None, max_length=40)
+    # The electricity supplier's own add-on to spot (kr/kWh excl. VAT), from your contract.
+    supplier_addon: float = Field(0.0, ge=-1, le=5)
+    # Used instead of the above while no grid company is chosen or tariffs can't be fetched:
+    # everything you pay on top of spot, incl. VAT (kr/kWh).
     buy_addon: float = Field(0.5, ge=0, le=10)
 
     # Solar forecast (Open-Meteo). Location stays in config.json on your own machine.

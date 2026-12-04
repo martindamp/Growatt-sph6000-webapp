@@ -27,6 +27,15 @@ def test_horizon_estimates_unpublished_prices_from_a_day_earlier():
     assert len(hz.hours) == 36
 
 
+def test_horizon_buy_price_per_hour():
+    prices = {START + i * H: 1.0 for i in range(36)}
+    hz = build_horizon(NOW, UserConfig(), TZ, prices, {}, {}, {}, 0,
+                       buy=lambda t, spot: spot * 2 + t.hour / 100)
+    assert hz.hours[0].buy == 2.09 and hz.hours[0].cost(0.5) == 2.09
+    hz = build_horizon(NOW, UserConfig(), TZ, prices, {}, {}, {}, 0)
+    assert hz.hours[0].buy is None and hz.hours[0].cost(0.5) == 1.5
+
+
 def test_horizon_stops_without_any_price():
     prices = {START + i * H: 1.0 for i in range(5)}
     hz = build_horizon(NOW, UserConfig(), TZ, prices, {}, {}, {}, 0)

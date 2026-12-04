@@ -1,0 +1,192 @@
+"""Grid tariffs, Energinet's tariffs and electricity tax from Energi Data Service.
+
+Dataset `DatahubPricelist` (public, no login). Each record is one charge valid from
+`ValidFrom` to `ValidTo` (Danish local time) with `Price1`..`Price24` for the local
+hours 00..23 (kr/kWh excl. VAT); a missing PriceN means the same as Price1. Energinet's
+tariffs and the electricity tax are `P1D`: one price per kWh all day, in Price1.
+
+What you pay for a kWh bought in a given hour:
+
+    (spot + supplier add-on + grid tariff + Energinet tariffs + electricity tax) × 1.25
+
+The supplier's own add-on is in no public register: it comes from the settings.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from .config import UserConfig
+
+API_URL = "https://api.energidataservice.dk/dataset/DatahubPricelist"
+ENERGINET_GLN = "5790000432752"
+# Transmission tariff, system tariff, electricity tax (household rate)
+ENERGINET_CODES = ("40000", "41000", "EA-001")
+VAT = 0.25
+REFRESH = timedelta(hours=6)
+COMPANIES_REFRESH = timedelta(days=1)
+
+# Words in a tariff's note that mark it as not the plain consumption tariff of a household.
+_NOT_PLAIN = ("rabat", "rådighed", "indfødning", "aftagepligt", "skabelon", "flex",
+              "produktion", "effekt", "regional", "transport", "egenproducent", "samplaceret")
+
+
+@dataclass(frozen=True)
+class Charge:
+    valid_from: datetime        # local, aware
+    valid_to: datetime | None
+    prices: tuple[float, ...]   # 24 kr/kWh excl. VAT, index = local hour
+
+    def covers(self, t: datetime) -> bool:
+        return self.valid_from <= t and (self.valid_to is None or t < self.valid_to)
+
+
+def parse_charges(records: list[dict], tz: ZoneInfo) -> dict[str, list[Charge]]:
+    """Records -> {ChargeTypeCode: charges, newest first}."""
+    out: dict[str, list[Charge]] = {}
+    for r in records:
+        if r.get("ResolutionDuration", "PT1H") not in ("PT1H", "P1D") or r.get("Price1") is None:
+            continue
+        if r.get("ResolutionDuration") == "P1D":
+            r = {k: v for k, v in r.items() if not (k.startswith("Price") and k != "Price1")}
+        p1 = float(r["Price1"])
+        prices = tuple(float(r.get(f"Price{i}") if r.get(f"Price{i}") is not None else p1)
+                       for i in range(1, 25))
+        vt = r.get("ValidTo")
+        out.setdefault(r["ChargeTypeCode"], []).append(Charge(
+            datetime.fromisoformat(r["ValidFrom"]).replace(tzinfo=tz),
+            datetime.fromisoformat(vt).replace(tzinfo=tz) if vt else None,
+            prices))
+    for charges in out.values():
+        charges.sort(key=lambda c: c.valid_from, reverse=True)
+    return out
+
+
+def price_at(charges: list[Charge], t: datetime, tz: ZoneInfo) -> float | None:
+    local = t.astimezone(tz)
+    for c in charges:
+        if c.covers(local):
+            return c.prices[local.hour]
+    return None
+
+
+def plain_tariffs(records: list[dict], now: datetime) -> list[dict]:
+    """Grid companies and their tariffs valid now, plain household C tariff first."""
+    naive = now.astimezone(ZoneInfo("Europe/Copenhagen")).replace(tzinfo=None).isoformat()
+    companies: dict[str, dict] = {}
+    for r in records:
+        owner, note = r.get("ChargeOwner"), (r.get("Note") or "").replace("\n", " ").strip()
+        if not owner or r.get("GLN_Number") == ENERGINET_GLN:
+            continue
+        if not (r["ValidFrom"] <= naive and (r.get("ValidTo") is None or r["ValidTo"] > naive)):
+            continue
+        lower = note.lower()
+        if "nettarif" not in lower and "tarif" not in lower:
+            continue
+        c = companies.setdefault(r["GLN_Number"], {"gln": r["GLN_Number"], "name": owner.strip(),
+                                                  "tariffs": {}})
+        c["tariffs"][r["ChargeTypeCode"]] = note
+    out = []
+    for c in companies.values():
+        def rank(item):
+            code, note = item
+            lower = note.lower()
+            plain_c = " c" in f" {lower}" or lower.startswith("c") or "c-" in lower
+            return (not plain_c, any(w in lower for w in _NOT_PLAIN), "time" in lower, code)
+        tariffs = sorted(c["tariffs"].items(), key=rank)
+        out.append({"gln": c["gln"], "name": c["name"],
+                    "tariffs": [{"code": k, "note": v} for k, v in tariffs]})
+    return sorted(out, key=lambda c: c["name"].lower())
+
+
+@dataclass
+class TariffService:
+    tz: ZoneInfo
+    client: httpx.AsyncClient | None = None
+    grid: list[Charge] = field(default_factory=list)
+    energinet: dict[str, list[Charge]] = field(default_factory=dict)
+    fetched_at: datetime | None = None
+    error: str | None = None
+    companies: list[dict] = field(default_factory=list)
+    companies_at: datetime | None = None
+    _key: tuple | None = None
+    _retry_after: datetime | None = None
+
+    def _client(self) -> httpx.AsyncClient:
+        return self.client or httpx.AsyncClient(timeout=30, headers={"User-Agent": "growatt-control"})
+
+    async def _get(self, client: httpx.AsyncClient, params: dict) -> list[dict]:
+        resp = await client.get(API_URL, params=params)
+        resp.raise_for_status()
+        return resp.json().get("records", [])
+
+    async def refresh(self, cfg: UserConfig, now: datetime | None = None) -> None:
+        now = now or datetime.now(timezone.utc)
+        key = (cfg.grid_gln, cfg.grid_tariff_code)
+        if not all(key):
+            self.grid, self.energinet, self.fetched_at, self.error, self._key = [], {}, None, None, None
+            return
+        if key == self._key and self.fetched_at and now - self.fetched_at < REFRESH:
+            return
+        if key == self._key and self._retry_after and now < self._retry_after:
+            return
+        client = self._client()
+        try:
+            grid = await self._get(client, {
+                "filter": json.dumps({"GLN_Number": [cfg.grid_gln],
+                                      "ChargeTypeCode": [cfg.grid_tariff_code]}),
+                "sort": "ValidFrom desc", "limit": "20"})
+            tso = await self._get(client, {
+                "filter": json.dumps({"GLN_Number": [ENERGINET_GLN],
+                                      "ChargeTypeCode": list(ENERGINET_CODES)}),
+                "sort": "ValidFrom desc", "limit": "60"})
+        except (httpx.HTTPError, ValueError) as exc:
+            self._key, self._retry_after = key, now + timedelta(minutes=15)
+            self.error = f"Kunne ikke hente tariffer: {exc}"
+            return
+        finally:
+            if self.client is None:
+                await client.aclose()
+        self.grid = parse_charges(grid, self.tz).get(cfg.grid_tariff_code, [])
+        self.energinet = parse_charges(tso, self.tz)
+        self._key, self.fetched_at, self._retry_after = key, now, None
+        self.error = None if self.grid else "Netselskabets tarif blev ikke fundet – tjek valget under Indstillinger."
+
+    async def load_companies(self, now: datetime | None = None) -> list[dict]:
+        now = now or datetime.now(timezone.utc)
+        if self.companies and self.companies_at and now - self.companies_at < COMPANIES_REFRESH:
+            return self.companies
+        client = self._client()
+        try:
+            # ValidFrom >= start: two years back catches every tariff still in force.
+            records = await self._get(client, {
+                "start": "StartOfYear-P2Y",
+                "filter": json.dumps({"ChargeType": ["D03"]}),
+                "columns": "ChargeOwner,GLN_Number,ChargeTypeCode,Note,ValidFrom,ValidTo",
+                "limit": "0"})
+        finally:
+            if self.client is None:
+                await client.aclose()
+        self.companies, self.companies_at = plain_tariffs(records, now), now
+        return self.companies
+
+    def breakdown(self, t: datetime, cfg: UserConfig) -> dict[str, float] | None:
+        """kr/kWh excl. VAT for hour `t`, or None if the tariffs aren't known."""
+        grid = price_at(self.grid, t, self.tz) if self.grid else None
+        if grid is None:
+            return None
+        tso = {code: price_at(self.energinet.get(code, []), t, self.tz) or 0.0
+               for code in ENERGINET_CODES}
+        return {"grid": grid, "energinet": tso["40000"] + tso["41000"], "tax": tso["EA-001"],
+                "supplier": cfg.supplier_addon}
+
+    def buy_price(self, t: datetime, spot: float, cfg: UserConfig) -> float:
+        """What a kWh bought in hour `t` costs (kr, incl. VAT)."""
+        b = self.breakdown(t, cfg)
+        if b is None:
+            return spot + cfg.buy_addon
+        return (spot + sum(b.values())) * (1 + VAT)

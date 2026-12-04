@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -28,6 +29,7 @@ from .planner import Battery, Hour, Planned, plan
 from .prices import PriceService
 from .solar import SolarForecast
 from .store import Store
+from .tariffs import TariffService
 
 log = logging.getLogger(__name__)
 
@@ -90,11 +92,13 @@ class Horizon:
 def build_horizon(now: datetime, cfg: UserConfig, tz: ZoneInfo, prices: dict[datetime, float],
                   solar: dict[datetime, float], load_profile: dict[int, float],
                   pv_profile: dict[int, float], profile_days: int,
-                  hours: int = HORIZON_HOURS) -> Horizon:
+                  hours: int = HORIZON_HOURS,
+                  buy: Callable[[datetime, float], float] | None = None) -> Horizon:
     """The next `hours` hours from the current one, as the planner sees them.
 
     price: published spot price; if not yet published, the same hour 24 h (or 48 h)
            earlier, marked estimated (never a grid-charging hour, see planner).
+           `buy(t, spot)` turns it into what a bought kWh costs (tariffs, tax, VAT).
     pv:    Open-Meteo × solar_factor; without a forecast the learned median per hour.
     load:  learned median per local hour; until learned, default_daily_kwh spread evenly.
     """
@@ -119,7 +123,8 @@ def build_horizon(now: datetime, cfg: UserConfig, tz: ZoneInfo, prices: dict[dat
             pv = pv_profile.get(local_hour, 0.0)
             used_profile = used_profile or local_hour in pv_profile
         load = load_profile.get(local_hour, flat)
-        out.append(Hour(t, price, round(pv, 3), round(load, 3), estimated))
+        out.append(Hour(t, price, round(pv, 3), round(load, 3), estimated,
+                        round(buy(t, price), 4) if buy else None))
     return Horizon(out,
                    "open-meteo" if used_forecast else "profil" if used_profile else "ingen",
                    "profil" if load_profile else "standard", profile_days)
@@ -211,10 +216,11 @@ class PlanResult:
 class Controller:
     def __init__(self, inverter: Inverter, prices: PriceService, store: Store,
                  config: ConfigStore, tick_seconds: float = 60,
-                 solar: SolarForecast | None = None):
+                 solar: SolarForecast | None = None, tariffs: TariffService | None = None):
         self.inverter = inverter
         self.prices = prices
         self.solar = solar or SolarForecast()
+        self.tariffs = tariffs or TariffService(inverter.tz)
         self.store = store
         self.plan: PlanResult | None = None
         self.fuse_until: datetime | None = None
@@ -302,6 +308,7 @@ class Controller:
 
         await self.prices.refresh()
         await self.solar.refresh(cfg)
+        await self.tariffs.refresh(cfg)
         self.update_plan(now, soc)
         plan_state = self.plan.state_at(now) if self.plan else None
 
@@ -361,6 +368,7 @@ class Controller:
             "latches": {"full": self.latches.full, "reserve": self.latches.reserve},
             "price_error": self.prices.error,
             "solar_error": self.solar.error,
+            "tariff_error": self.tariffs.error,
             "fuse_until": self.fuse_until.isoformat() if overload else None,
         }
 
@@ -384,12 +392,14 @@ class Controller:
         """
         cfg = self.config.config
         hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        key = (hour, cfg.model_dump_json(), self.prices.fetched_at, self.solar.fetched_at)
+        key = (hour, cfg.model_dump_json(), self.prices.fetched_at, self.solar.fetched_at,
+               self.tariffs.fetched_at)
         if self.plan and self.plan.key == key:
             return self.plan
         load_p, pv_p, days = self.store.profile(self.tz, now)
         horizon = build_horizon(now, cfg, self.tz, self.prices.by_hour(), self.solar.kwh,
-                                load_p, pv_p, days)
+                                load_p, pv_p, days,
+                                buy=lambda t, spot: self.tariffs.buy_price(t, spot, cfg))
         bat = Battery(cfg.battery_kwh, cfg.battery_power_kw, cfg.reserve_soc, cfg.charge_stop_soc)
         planned = plan(horizon.hours, bat, soc, addon=cfg.buy_addon, min_gain=cfg.min_gain)
         self.plan = PlanResult(key, horizon, planned, soc)

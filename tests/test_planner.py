@@ -130,3 +130,12 @@ def test_simulate_charge_respects_power_and_stop_soc():
     s = simulate(h, [State.CHARGE] * 5, BAT, soc0=20, addon=0)
     assert abs(s.grid_in[0] - 4.0) < 1e-9               # limited by battery power
     assert abs(s.soc[-1] - 90) < 1e-6                   # stops at charge_stop
+
+
+def test_peak_tariff_moves_battery_use_to_the_tariff_peak():
+    # Flat spot, but the grid tariff makes 17-21 dear: that's where the battery goes.
+    buy = [1.6] * 6 + [2.0] * 11 + [3.2] * 4 + [2.0] * 3
+    hours = [Hour(T0 + timedelta(hours=i), 1.0, 0.0, 1.2, buy=b) for i, b in enumerate(buy)]
+    p = plan(hours, BAT, soc0=60, addon=0.5)
+    assert {17, 18, 19, 20} <= set(idx(p, State.NORMAL))
+    assert not set(idx(p, State.NORMAL)) & set(range(0, 6))

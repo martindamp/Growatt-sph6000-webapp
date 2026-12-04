@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from datetime import time as dtime
 from pathlib import Path
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -25,6 +26,7 @@ from .prices import PriceService
 from .scheduler import HOUR, Controller
 from .solar import SolarForecast
 from .store import Store
+from .tariffs import VAT, TariffService
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "gc_session"
@@ -77,7 +79,8 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
                         dry_run=settings.dry_run, settle_seconds=settings.settle_seconds)
     prices = PriceService(settings.price_area, settings.tz)
     solar = SolarForecast()
-    controller = Controller(inverter, prices, store, config, settings.tick_seconds, solar)
+    tariffs = TariffService(settings.tz)
+    controller = Controller(inverter, prices, store, config, settings.tick_seconds, solar, tariffs)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -95,6 +98,7 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     app.state.inverter = inverter
     app.state.prices = prices
     app.state.solar = solar
+    app.state.tariffs = tariffs
     app.state.store = store
     app.state.config = config
 
@@ -168,14 +172,17 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
         now = datetime.now(settings.tz)
         await prices.refresh()
         await solar.refresh(cfg)
+        await tariffs.refresh(cfg)
         live = controller.status.get("live") or {}
         result = controller.update_plan(now, live.get("soc"))
         price = prices.by_hour()
         tz = settings.tz
 
         def row(start, spot, **kw):
+            b = tariffs.breakdown(start, cfg)
             return {"start": start.astimezone(tz).isoformat(), "price": spot,
-                    "buy": None if spot is None else round(spot + cfg.buy_addon, 4), **kw}
+                    "buy": None if spot is None else round(tariffs.buy_price(start, spot, cfg), 4),
+                    "parts": None if b is None else {k: round(v, 4) for k, v in b.items()}, **kw}
 
         midnight = datetime.combine(now.date(), dtime(0), tzinfo=tz).astimezone(timezone.utc)
         this_hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
@@ -200,7 +207,9 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
             "hours": hours,
             "soc0": result.soc0,
             "auto": cfg.price_auto, "suggest_only": cfg.price_suggest_only,
-            "buy_addon": cfg.buy_addon,
+            "buy_addon": cfg.buy_addon, "vat": VAT,
+            "tariffs": tariffs.fetched_at is not None and bool(tariffs.grid),
+            "tariff_error": tariffs.error,
             "solar_source": h.solar_source, "load_source": h.load_source,
             "profile_days": h.profile_days, "has_location": cfg.has_location,
             "solar_factor": cfg.solar_factor,
@@ -214,6 +223,14 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
             "price_error": prices.error, "solar_error": solar.error,
             "fetched_at": prices.fetched_at.isoformat() if prices.fetched_at else None,
         }
+
+    @app.get("/api/tariffs/companies", dependencies=[Depends(auth)])
+    async def tariff_companies():
+        """Grid companies and their tariffs, plain household tariff first, for the settings."""
+        try:
+            return await tariffs.load_companies()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HTTPException(502, f"Kunne ikke hente netselskaber: {exc}") from None
 
     @app.get("/api/log", dependencies=[Depends(auth)])
     async def get_log(limit: int = 50):
