@@ -119,7 +119,7 @@ def test_parse_keeps_per_kwh_charges_once():
 def test_buy_price_from_own_charges(tmp_path):
     calls = []
     svc = TariffService(TZ, eloverblik=elo(tmp_path, calls))
-    cfg = UserConfig(supplier_addon=0.05)
+    cfg = UserConfig(supplier_ore=6.25)        # 0.05 kr excl. VAT
     asyncio.run(svc.refresh(cfg, utc_of_local(8)))
     assert svc.elo_error is None and svc.source_at(utc_of_local(17)) == "eloverblik"
     peak = svc.breakdown(utc_of_local(17), cfg)

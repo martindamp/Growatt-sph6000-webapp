@@ -126,8 +126,9 @@ class UserConfig(BaseModel):
     # uses the real price per hour: (spot + supplier add-on + tariffs + tax) × VAT.
     grid_gln: str | None = Field(None, pattern=r"^\d{13}$")
     grid_tariff_code: str | None = Field(None, max_length=40)
-    # The electricity supplier's own add-on to spot (kr/kWh excl. VAT), from your contract.
-    supplier_addon: float = Field(0.0, ge=-1, le=5)
+    # The electricity supplier's own add-on to spot, in øre/kWh INCL. VAT, exactly as the
+    # contract states it (Danish consumer prices are quoted incl. VAT).
+    supplier_ore: float = Field(0.0, ge=-100, le=500)
     # Used instead of the above while no grid company is chosen or tariffs can't be fetched:
     # everything you pay on top of spot, incl. VAT (kr/kWh).
     buy_addon: float = Field(0.5, ge=0, le=10)
@@ -160,6 +161,14 @@ class UserConfig(BaseModel):
 
     # Max register writes per local day. Writes that switch grid charging OFF are always allowed.
     write_budget: int = Field(12, ge=2, le=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate(cls, data):
+        # Before 0.3: `supplier_addon` in kr/kWh excl. VAT.
+        if isinstance(data, dict) and "supplier_addon" in data and "supplier_ore" not in data:
+            data = {**data, "supplier_ore": round(float(data.pop("supplier_addon") or 0) * 125, 2)}
+        return data
 
     @property
     def has_location(self) -> bool:

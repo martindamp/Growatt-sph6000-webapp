@@ -9,7 +9,9 @@ What you pay for a kWh bought in a given hour:
 
     (spot + supplier add-on + grid tariff + Energinet tariffs + electricity tax) × 1.25
 
-The supplier's own add-on is in no public register: it comes from the settings.
+The supplier's own add-on is in no public register: it comes from the settings, in øre/kWh
+incl. VAT as the contract states it. A monthly subscription doesn't depend on when you use
+power, so it plays no part in the plan.
 
 Sources, best first: your own charges from DataHub via Eloverblik (`eloverblik.py`, needs
 a token you create), this public price list for the grid company chosen in the settings,
@@ -106,6 +108,11 @@ def plain_tariffs(records: list[dict], now: datetime) -> list[dict]:
         out.append({"gln": c["gln"], "name": c["name"],
                     "tariffs": [{"code": k, "note": v} for k, v in tariffs]})
     return sorted(out, key=lambda c: c["name"].lower())
+
+
+def supplier_excl_vat(cfg: UserConfig) -> float:
+    """The supplier's add-on (øre incl. VAT in the settings) as kr/kWh excl. VAT."""
+    return cfg.supplier_ore / 100 / (1 + VAT)
 
 
 @dataclass
@@ -243,14 +250,14 @@ class TariffService:
         """kr/kWh excl. VAT for hour `t`, or None if the tariffs aren't known."""
         parts = self._eloverblik_parts(t)
         if parts is not None:
-            return {**parts, "supplier": cfg.supplier_addon}
+            return {**parts, "supplier": supplier_excl_vat(cfg)}
         grid = price_at(self.grid, t, self.tz) if self.grid else None
         if grid is None:
             return None
         tso = {code: price_at(self.energinet.get(code, []), t, self.tz) or 0.0
                for code in ENERGINET_CODES}
         return {"grid": grid, "energinet": tso["40000"] + tso["41000"], "tax": tso["EA-001"],
-                "supplier": cfg.supplier_addon}
+                "supplier": supplier_excl_vat(cfg)}
 
     def buy_price(self, t: datetime, spot: float, cfg: UserConfig) -> float:
         """What a kWh bought in hour `t` costs (kr, incl. VAT)."""

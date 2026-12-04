@@ -184,7 +184,8 @@ for de næste 36 timer. For hver time kender planen:
   `DatahubPricelist`, begge offentlige uden login. Du vælger blot dit netselskab under
   **Indstillinger → Elpris**; nettariffen er tidsdelt (dyrest kl. 17–21), og det trækker
   batteriets afladning hen i spidslasten. Elhandlerens tillæg står kun i din elaftale, så det
-  taster du selv. Er der intet netselskab valgt, bruges et fast tillæg.
+  taster du selv, i øre/kWh inkl. moms præcis som på aftalen. Elhandlerens månedlige
+  abonnement er det samme uanset hvornår du bruger strømmen, så det påvirker ikke planen. Er der intet netselskab valgt, bruges et fast tillæg.
 
   **Mest præcist – dine egne tariffer fra DataHub:** opret en token på
   [eloverblik.dk](https://eloverblik.dk) (*Datadeling → Opret token*; det er ikke dit

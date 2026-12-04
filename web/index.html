@@ -130,8 +130,8 @@
               <select name="grid_gln"><option value="">Henter liste …</option></select></label>
             <label>Tarif (normalt "Nettarif C" for en villa)
               <select name="grid_tariff_code"></select></label>
-            <label>Elhandlerens tillæg til spotpris (kr/kWh ekskl. moms – fra din elaftale)
-              <input type="number" name="supplier_addon" step="0.01" min="-1" max="5" /></label>
+            <label>Elhandlerens tillæg til spotpris (øre/kWh inkl. moms – som på din elaftale)
+              <input type="number" name="supplier_ore" step="0.1" min="-100" max="500" /></label>
             <label>Uden netselskab: fast tillæg til spotpris (kr/kWh inkl. alt)
               <input type="number" name="buy_addon" step="0.05" min="0" max="10" /></label>
           </div>

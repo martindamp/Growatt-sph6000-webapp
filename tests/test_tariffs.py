@@ -12,6 +12,7 @@ from app.tariffs import (
     parse_charges,
     plain_tariffs,
     price_at,
+    supplier_excl_vat,
 )
 
 TZ = ZoneInfo("Europe/Copenhagen")
@@ -63,7 +64,7 @@ def service():
 
 def test_buy_price_adds_everything_and_vat():
     svc = service()
-    cfg = UserConfig(grid_gln=GLN, grid_tariff_code="DT_C_01", supplier_addon=0.04)
+    cfg = UserConfig(grid_gln=GLN, grid_tariff_code="DT_C_01", supplier_ore=5.0)   # 0.04 kr excl. VAT
     asyncio.run(svc.refresh(cfg, utc(2026, 12, 4, 8)))
     assert svc.error is None
     peak = svc.buy_price(utc(2026, 12, 4, 16), 1.0, cfg)
@@ -107,3 +108,10 @@ def test_company_list_puts_plain_c_tariff_first():
     assert [c["name"] for c in out] == ["Radius Elnet A/S"]
     codes = [t["code"] for t in out[0]["tariffs"]]
     assert codes[0] == "DT_C_01" and "OLD_C" not in codes
+
+
+def test_supplier_addon_is_entered_as_on_the_contract():
+    cfg = UserConfig(supplier_ore=6.5)                    # "6,5 øre/kWh" incl. VAT
+    assert abs(supplier_excl_vat(cfg) - 0.052) < 1e-12
+    # settings saved before the change (kr excl. VAT) are converted
+    assert UserConfig.model_validate({"supplier_addon": 0.052}).supplier_ore == 6.5

@@ -453,7 +453,7 @@ function planeRow(p) {
   return node;
 }
 
-const NUMS = ["min_gain", "buy_addon", "supplier_addon", "solar_factor", "battery_kwh", "battery_power_kw",
+const NUMS = ["min_gain", "buy_addon", "supplier_ore", "solar_factor", "battery_kwh", "battery_power_kw",
   "default_daily_kwh", "charge_stop_soc", "reserve_soc", "soc_hysteresis", "write_budget"];
 const OPTIONAL = ["latitude", "longitude", "max_grid_import_kw"];  // empty = null
 
