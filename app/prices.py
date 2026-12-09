@@ -7,7 +7,9 @@ The plan itself is made in `planner.py`.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -19,6 +21,26 @@ import httpx
 API_URL = "https://api.energidataservice.dk/dataset/DayAheadPrices"
 HOUR = timedelta(hours=1)
 STORE_KEY = "spot_records"
+
+
+class EdsGate:
+    """Spaces all calls to Energi Data Service (prices, tariffs, company list) at least
+    `spacing` seconds apart. Its quota per public IP is small and shared with every other
+    device in the house; a burst of three calls from us is enough to be locked out."""
+
+    def __init__(self, spacing: float = 5.0):
+        self.spacing = spacing
+        self._next = 0.0
+
+    async def wait(self) -> None:
+        now = time.monotonic()
+        slot = max(now, self._next)  # single-threaded asyncio: reserving a slot is atomic
+        self._next = slot + self.spacing
+        if slot > now:
+            await asyncio.sleep(slot - now)
+
+
+EDS_GATE = EdsGate()
 
 
 def rate_limit_wait(resp: httpx.Response | None,
@@ -112,6 +134,7 @@ class PriceService:
         client = self.client or httpx.AsyncClient(timeout=20,
                                                   headers={"User-Agent": "growatt-control"})
         try:
+            await EDS_GATE.wait()
             resp = await client.get(API_URL, params=params)
             if resp.status_code == 429:
                 wait = rate_limit_wait(resp)

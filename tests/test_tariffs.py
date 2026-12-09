@@ -7,6 +7,7 @@ import httpx
 
 from app.config import UserConfig
 from app.tariffs import (
+    ENERGINET_CODES,
     ENERGINET_GLN,
     TariffService,
     parse_charges,
@@ -56,9 +57,11 @@ def test_missing_hour_prices_mean_price1():
 
 
 def service():
-    def handler(request):
+    def handler(request):  # like Energi Data Service: every record matching the filter
         f = json.loads(request.url.params["filter"])
-        return httpx.Response(200, json={"records": TSO if f["GLN_Number"] == [ENERGINET_GLN] else GRID})
+        records = [r for r in GRID + TSO if r["GLN_Number"] in f["GLN_Number"]
+                   and r["ChargeTypeCode"] in f["ChargeTypeCode"]]
+        return httpx.Response(200, json={"records": records})
     return TariffService(TZ, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
 
 
@@ -154,3 +157,25 @@ def test_cached_tariffs_of_another_company_are_not_used(tmp_path):
         lambda r: httpx.Response(503))), store=store)
     asyncio.run(down.refresh(other, utc(2026, 12, 4, 9)))
     assert down.source_at(utc(2026, 12, 4, 16)) is None and "503" in down.error
+
+
+def test_one_call_fetches_grid_and_energinet():
+    calls = []
+    svc = service()
+    inner = svc.client._transport.handler
+    svc.client._transport.handler = lambda r: (calls.append(r), inner(r))[1]
+    asyncio.run(svc.refresh(UserConfig(grid_gln=GLN, grid_tariff_code="DT_C_01"), utc(2026, 12, 4, 8)))
+    assert len(calls) == 1 and svc.grid and set(svc.energinet) == set(ENERGINET_CODES)
+
+
+def test_eds_gate_spaces_calls():
+    import time
+    from app.prices import EdsGate
+    gate = EdsGate(spacing=0.2)
+
+    async def three():
+        t = time.monotonic()
+        await asyncio.gather(gate.wait(), gate.wait(), gate.wait())
+        return time.monotonic() - t
+
+    assert 0.35 < asyncio.run(three()) < 0.6

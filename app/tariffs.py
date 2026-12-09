@@ -29,7 +29,7 @@ import httpx
 
 from .config import UserConfig
 from .eloverblik import ChargeSeries, Eloverblik, EloverblikError
-from .prices import rate_limit_wait
+from .prices import EDS_GATE, rate_limit_wait
 
 API_URL = "https://api.energidataservice.dk/dataset/DatahubPricelist"
 ENERGINET_GLN = "5790000432752"
@@ -150,6 +150,7 @@ class TariffService:
         return self.client or httpx.AsyncClient(timeout=30, headers={"User-Agent": "growatt-control"})
 
     async def _get(self, client: httpx.AsyncClient, params: dict) -> list[dict]:
+        await EDS_GATE.wait()
         resp = await client.get(API_URL, params=params)
         resp.raise_for_status()
         return resp.json().get("records", [])
@@ -204,14 +205,14 @@ class TariffService:
             return
         client = self._client()
         try:
-            grid = await self._get(client, {
-                "filter": json.dumps({"GLN_Number": [cfg.grid_gln],
-                                      "ChargeTypeCode": [cfg.grid_tariff_code]}),
-                "sort": "ValidFrom desc", "limit": "20"})
-            tso = await self._get(client, {
-                "filter": json.dumps({"GLN_Number": [ENERGINET_GLN],
-                                      "ChargeTypeCode": list(ENERGINET_CODES)}),
-                "sort": "ValidFrom desc", "limit": "60"})
+            # One call for both: the rate limit is tight, and half an answer is no use.
+            records = await self._get(client, {
+                "filter": json.dumps({"GLN_Number": [cfg.grid_gln, ENERGINET_GLN],
+                                      "ChargeTypeCode": [cfg.grid_tariff_code, *ENERGINET_CODES]}),
+                "sort": "ValidFrom desc", "limit": "100"})
+            grid = [r for r in records if r.get("GLN_Number") == cfg.grid_gln
+                    and r.get("ChargeTypeCode") == cfg.grid_tariff_code]
+            tso = [r for r in records if r.get("GLN_Number") == ENERGINET_GLN]
         except (httpx.HTTPError, ValueError) as exc:
             resp = getattr(exc, "response", None)
             if key != self._key:  # another grid company: the old tariffs don't apply
