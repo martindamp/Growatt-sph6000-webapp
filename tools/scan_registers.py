@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """READ-ONLY register scan for a Growatt SPH inverter. Never writes anything.
 
-Run this first, before letting the app write:
+Run this first, before letting the app write. Straight on the USB-RS485 adapter (stop the
+app first: only one program may have the serial port open):
+
+    python tools/scan_registers.py --serial /dev/ttyUSB0
+    python tools/scan_registers.py --serial /dev/ttyUSB0 --json scan.json
+
+or through mbusd (Modbus-TCP):
 
     python tools/scan_registers.py --host 127.0.0.1 --port 5020
-    python tools/scan_registers.py --host 127.0.0.1 --port 5020 --json scan.json
 
-and, while your existing reader script is running, the two-client soak test:
+`--soak MIN` polls continuously and counts errors, to judge the bus/cabling.
 
-    python tools/scan_registers.py --host 127.0.0.1 --port 5020 --soak 10
-
-Needs only pymodbus (pip install "pymodbus>=3.6").
+Needs only pymodbus with pyserial (pip install "pymodbus[serial]>=3.10").
 """
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ import json
 import sys
 import time
 
-from pymodbus.client import ModbusTcpClient
+from pymodbus.client import ModbusSerialClient, ModbusTcpClient
 
 HOLDING_RANGES = [(1000, 1125)]
 INPUT_RANGES = [(0, 125), (1000, 1125)]
@@ -124,7 +127,7 @@ def report(holding: dict, inputs: dict) -> int:
 
 
 def soak(client, unit: int, minutes: float) -> int:
-    """Poll continuously for `minutes`, counting errors – run alongside your other script."""
+    """Poll continuously for `minutes`, counting errors."""
     end = time.monotonic() + minutes * 60
     ok = errors = 0
     print(f"Soak-test i {minutes} min: læser input 1009–1038 og holding 1092/1102 hele tiden …")
@@ -145,23 +148,31 @@ def soak(client, unit: int, minutes: float) -> int:
         time.sleep(0.5)
         print(f"\r  ok {ok}  fejl {errors}", end="", flush=True)
     print(f"\n\nResultat: {ok} ok, {errors} fejl. "
-          + ("mbusd serialiserer fint." if errors == 0 else
-             "Der er fejl – tjek også fejl i dit andet script, og se README om modbus-proxy."))
+          + ("Bussen er stabil." if errors == 0 else
+             "Der er fejl – tjek kabling, A/B-ledere og baudrate (se README)."))
     return errors
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--serial", metavar="DEVICE", help="USB-RS485-adapter, fx /dev/ttyUSB0")
+    ap.add_argument("--baud", type=int, default=9600, help="baudrate for --serial (default 9600)")
+    ap.add_argument("--host", default="127.0.0.1", help="Modbus-TCP (mbusd), hvis ikke --serial")
     ap.add_argument("--port", type=int, default=5020)
     ap.add_argument("--unit", type=int, default=1, help="Modbus slave-id (default 1)")
     ap.add_argument("--json", help="gem det fulde dump som JSON i denne fil")
-    ap.add_argument("--soak", type=float, metavar="MIN", help="kør to-klient-soak-test i MIN minutter")
+    ap.add_argument("--soak", type=float, metavar="MIN", help="læs uafbrudt i MIN minutter og tæl fejl")
     args = ap.parse_args()
 
-    client = ModbusTcpClient(args.host, port=args.port, timeout=3)
+    if args.serial:
+        client = ModbusSerialClient(args.serial, baudrate=args.baud, bytesize=8, parity="N",
+                                    stopbits=1, timeout=1)
+        where = f"{args.serial} ({args.baud} baud). Bruger appen eller et andet program porten?"
+    else:
+        client = ModbusTcpClient(args.host, port=args.port, timeout=3)
+        where = f"{args.host}:{args.port}. Kører mbusd?"
     if not client.connect():
-        print(f"Kan ikke forbinde til {args.host}:{args.port}. Kører mbusd?", file=sys.stderr)
+        print(f"Kan ikke forbinde til {where}", file=sys.stderr)
         return 2
     try:
         if args.soak:

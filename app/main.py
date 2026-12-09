@@ -22,12 +22,14 @@ from pydantic import BaseModel, Field, ValidationError
 from .config import ConfigStore, Settings, UserConfig
 from .eloverblik import Eloverblik
 from .inverter import STATE_LABELS, Inverter, State
-from .modbus import ModbusError, ModbusTcpTransport, SimTransport, Transport
+from .modbus import (ModbusError, ModbusSerialTransport, ModbusTcpTransport, SimTransport,
+                     Transport)
 from .prices import PriceService
 from .scheduler import HOUR, Controller
 from .solar import SolarForecast
 from .store import Store
 from .tariffs import VAT, TariffService
+from .telemetry import Telemetry
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "gc_session"
@@ -75,9 +77,14 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     secret = _secret(settings.data_dir)
 
     if transport is None:
-        transport = (SimTransport() if settings.modbus_host == "sim"
-                     else ModbusTcpTransport(settings.modbus_host, settings.modbus_port,
-                                             settings.modbus_device_id))
+        if settings.modbus_host == "sim":
+            transport = SimTransport()
+        elif settings.modbus_host:
+            transport = ModbusTcpTransport(settings.modbus_host, settings.modbus_port,
+                                           settings.modbus_device_id)
+        else:
+            transport = ModbusSerialTransport(settings.serial_device, settings.serial_baudrate,
+                                              settings.modbus_device_id)
     store = Store(settings.data_dir / "growatt.db")
     config = ConfigStore(settings.data_dir / "config.json")
     inverter = Inverter(transport, store, settings.tz, lambda: config.config.write_budget,
@@ -87,16 +94,25 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     eloverblik = Eloverblik.from_env(settings.data_dir)
     tariffs = TariffService(settings.tz, eloverblik=eloverblik)
     controller = Controller(inverter, prices, store, config, settings.tick_seconds, solar, tariffs)
+    telemetry = (Telemetry.from_settings(transport, settings.telemetry)
+                 if settings.telemetry.enabled else None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         mode = "DRY RUN – intet skrives til inverteren" if settings.dry_run else "LIVE"
-        store.log("info", f"Startet ({mode}), Modbus {settings.modbus_host}:{settings.modbus_port}")
-        task = asyncio.create_task(controller.run())
+        store.log("info", f"Startet ({mode}), Modbus via {settings.modbus_where}")
+        tasks = [asyncio.create_task(controller.run())]
+        if telemetry:
+            store.log("info", f"Telemetri til MQTT {settings.telemetry.mqtt_host} hvert "
+                      f"{telemetry.interval:g}. sekund")
+            tasks.append(asyncio.create_task(telemetry.run()))
         try:
             yield
         finally:
-            task.cancel()
+            for task in tasks:
+                task.cancel()
+            if telemetry:
+                await telemetry.close()
             await transport.close()
 
     app = FastAPI(title="Growatt SPH styring", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -108,6 +124,7 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     app.state.eloverblik = eloverblik
     app.state.store = store
     app.state.config = config
+    app.state.telemetry = telemetry
 
     def auth(request: Request) -> None:
         if not _valid(secret, request.cookies.get(COOKIE)):
@@ -141,6 +158,8 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
         if not controller.status.get("ready"):
             await controller.tick()
         return {**controller.status, "price_area": settings.price_area, "tz": settings.tz.key,
+                "modbus": settings.modbus_where,
+                "telemetry": telemetry.status() if telemetry else None,
                 "labels": {s.value: STATE_LABELS[s] for s in State}}
 
     @app.post("/api/override", dependencies=[Depends(auth)])

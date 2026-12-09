@@ -9,8 +9,11 @@ TL3 BH-UP-modeller) over lokal Modbus:
   før der lades fra nettet, og solstrøm sælges kun når batteriet er fuldt
 - faste tidsvinduer, **SOC-grænser** og vagt mod at overbelaste hovedsikringen
 - live status: SOC, solceller, husforbrug, net-import/eksport
+- **aflæsninger til MQTT med Home Assistant discovery** hvert 5. sekund, med samme topics og
+  entiteter som [growatt-sph-rs485-to-mqtt](https://github.com/GavChap/growatt-sph-rs485-to-mqtt),
+  som appen erstatter
 
-Ingen cloud. Appen taler direkte med inverteren gennem RS485.
+Ingen cloud. Appen taler direkte med inverteren gennem en USB-RS485-adapter.
 
 > **Starter i DRY RUN.** Intet skrives til inverteren, før du selv slår det til.
 > Følg trinene under [Ibrugtagning](#ibrugtagning) i rækkefølge.
@@ -30,14 +33,41 @@ AC charge slås altid **fra før** vinduet ændres, og vinduet slås altid **til
 Register 1044 (priority mode) skrives aldrig, fordi en skrivning dertil også slår slot-enable om.
 
 ```
-USB-RS485 ──► mbusd (container) ──► Modbus-TCP 127.0.0.1:5020
-                                     ├── dit eksisterende læse-script
-                                     └── growatt-control  ──► http://<server>:8080
+USB-RS485 ──► growatt-control ──► http://<server>:8080   (styring og plan)
+                     └──────────► Home Assistants MQTT-broker (MQTT_HOST)
+                                  inverter/growattmqtt/<navn>
 ```
 
-**Hvorfor mbusd?** Modbus RTU er *single-master*, og en seriel port kan kun ejes af én proces.
-To programmer på `/dev/ttyUSB0` samtidig ødelægger hinandens beskeder. mbusd ejer porten og
-lader flere programmer bruge den via Modbus-TCP, én forespørgsel ad gangen.
+Modbus RTU er *single-master*, og en seriel port kan kun ejes af én proces. Derfor laver appen
+begge ting på samme forbindelse: styringen og aflæsningen til MQTT skiftes til at bruge bussen,
+én forespørgsel ad gangen. Intet andet program må have `/dev/ttyUSB0` åben.
+
+### MQTT og Home Assistant
+
+Appen publicerer direkte til Home Assistants egen broker. Sæt `MQTT_HOST`, `MQTT_PORT`,
+`MQTT_USERNAME` og `MQTT_PASSWORD` i `.env` (filen committes aldrig). Hvert 5. sekund
+(`TELEMETRY_SECONDS`) læses input-registrene 0–99 og 1000–1099, og hver værdi
+publiceres på `inverter/growattmqtt/<navn>`. Ved hver forbindelse til brokeren sendes Home
+Assistant discovery (retained) under `homeassistant/sensor/growatt_<navn>/config`.
+
+| Navn | Register | Betyder | Navn | Register | Betyder |
+|---|---|---|---|---|---|
+| `Ppv` | 1–2 | PV i alt (W) | `SOC` | 1014 | Batteri % |
+| `Ppv1` | 5–6 | PV streng 1 (W) | `Pdischarge` | 1009–1010 | Batteri afladning (W) |
+| `Ppv2` | 9–10 | PV streng 2 (W) | `Pcharge` | 1011–1012 | Batteri opladning (W) |
+| `Pac` | 35–36 | Inverter (W) | `Pactouser` | 1021–1022 | Net-import (W) |
+| `Fac` | 37 | Netfrekvens (Hz) | `Pactogrid` | 1029–1030 | Net-eksport (W) |
+| `Vac` | 38 | Netspænding (V) | `Plocalload` | 1037–1038 | Husforbrug (W) |
+| `EPVTotal` | 91–92 | PV i alt (kWh) | `EImportTotal` | 1046–1047 | Import i alt (kWh) |
+| | | | `EExportTotal` | 1050–1051 | Eksport i alt (kWh) |
+| | | | `EDischargeTotal` | 1054–1055 | Afladet i alt (kWh) |
+| | | | `EChargeTotal` | 1058–1059 | Opladet i alt (kWh) |
+| | | | `EtoLocalload` | 1062–1063 | Husforbrug i alt (kWh) |
+
+Navne, `unique_id` (`growatt_<navn>`) og enheder er de samme som i det gamle projekt, så Home
+Assistant beholder sine entiteter og statistik. Registerkortet står i `app/telemetry.py`.
+Status for MQTT ses i `/api/status` under `telemetry`. Sæt `MQTT_HOST=` (tom) i `.env` for at
+slå det fra. InfluxDB/Grafana fra det gamle projekt er ikke taget med.
 
 ## Forudsætninger
 
@@ -69,34 +99,24 @@ ls -l /dev/serial/by-id/
 ```
 
 og sæt `SERIAL_DEVICE` til den sti (et `by-id`-navn skifter ikke ved genstart, det gør `ttyUSB0`).
-Tjek at `speed` i `mbusd/mbusd.conf` er den samme baudrate, som dit nuværende script bruger
-(Growatt-default er 9600).
+Baudraten er 9600 (Growatt-default, som det gamle script brugte); ellers sæt `SERIAL_BAUDRATE`.
 
-### 2. Flyt dit eksisterende script over på mbusd
+### 2. Stop growatt-sph-rs485-to-mqtt
 
-Stop dit script, så det slipper den serielle port. Ret det, så det taler Modbus-TCP i stedet for
-seriel – med pymodbus er det typisk én linje:
-
-```python
-# før
-client = ModbusSerialClient(port="/dev/ttyUSB0", baudrate=9600)
-# efter
-client = ModbusTcpClient("127.0.0.1", port=5020)
-```
-
-Slave-id og registeradresser er uændrede. (Bruger scriptet `minimalmodbus`, som kun kan seriel,
-skal det skiftes til pymodbus.) Start så mbusd:
+Appen overtager USB-porten, så det gamle projekt skal stoppes. I dets mappe:
 
 ```bash
-docker compose up -d mbusd
+docker compose down
 ```
 
-Start dit script igen og tjek, at det læser som før.
+Mappen og dens data bliver liggende, så du kan starte det igen med `docker compose up -d`, hvis
+du vil tilbage. Home Assistant får nu data direkte på sin egen broker (`MQTT_HOST`). Var HA's
+MQTT-integration sat op mod det gamle projekts mosquitto, skal den pege på HA's egen broker.
 
 ### 3. Registerscan (læser kun)
 
 ```bash
-docker compose run --rm --no-deps growatt-control python tools/scan_registers.py --host mbusd
+docker compose run --rm --no-deps growatt-control python tools/scan_registers.py --serial /dev/ttyUSB0
 ```
 
 Scannet bekræfter, at registrene findes og har fornuftige værdier på **din** inverter, og advarer om:
@@ -107,18 +127,16 @@ Scannet bekræfter, at registrene findes og har fornuftige værdier på **din** 
   (Modbus exception 4).
 - **SOC ser forkert ud.** Så vil automatikken ikke lade fra nettet.
 
-Gem gerne et fuldt dump med `--json /data/scan.json`.
+Gem gerne et fuldt dump med `--json /data/scan.json`. Får du "Permission denied" på porten,
+passer `SERIAL_GID` i `.env` ikke: se `stat -c %g /dev/ttyUSB0` på serveren.
 
-### 4. Soak-test: to programmer på samme bus
-
-Med dit eget script kørende:
+### 4. Soak-test (valgfri)
 
 ```bash
-docker compose run --rm --no-deps growatt-control python tools/scan_registers.py --host mbusd --soak 10
+docker compose run --rm --no-deps growatt-control python tools/scan_registers.py --serial /dev/ttyUSB0 --soak 10
 ```
 
-Den læser i 10 minutter og tæller fejl. **0 fejl i begge programmer** betyder, at deling virker.
-Får du fejl: se [Fejlfinding](#fejlfinding).
+Den læser i 10 minutter og tæller fejl. 0 fejl betyder, at kabel og baudrate er i orden.
 
 ### 5. Start appen i dry run
 
@@ -266,8 +284,11 @@ Live-registrene er ikke bekræftet på en 6000TL3 BH-UP. Registerscannet viser d
 | "værdien rullede tilbage" | Cloud overskriver. Slå AI Schedule fra i ShinePhone. Sker det især 00–01, er det dongle-synkronisering. |
 | Modbus exception 4 ved skrivning | Overlappende tidsvinduer. Deaktivér Grid-First slot 1, eller giv vinduerne forskellige tider. |
 | Hold/Lad virker kun om dagen | Battery-First slot 1 dækker ikke 00:00–23:59. Brug knappen på siden eller inverterens display. |
-| "Kan ikke forbinde til Modbus-TCP" | `docker compose logs mbusd`. Er adapteren mappet rigtigt (`SERIAL_DEVICE`)? Har dit gamle script stadig porten åben? |
-| CRC-fejl/timeouts i soak-testen | Hæv `wait` til 1000 og `pause` til 200 i `mbusd/mbusd.conf`. Hjælper det ikke, så sæt [modbus-proxy](https://github.com/tiagocoutinho/modbus-proxy) foran mbusd, og lad begge programmer bruge den. |
+| "Kan ikke forbinde til seriel port" | Er adapteren mappet rigtigt (`SERIAL_DEVICE`)? Kører growatt-sph-rs485-to-mqtt stadig og holder porten? `docker compose logs growatt-control`. |
+| "Permission denied" på `/dev/ttyUSB0` | `SERIAL_GID` i `.env` skal være portens gruppe-id: `stat -c %g /dev/ttyUSB0`. |
+| Timeouts/CRC-fejl i soak-testen | Tjek A/B-lederne og afslutningen på RS485-kablet, og at baudraten er 9600. |
+| Intet i Home Assistant | Se `telemetry` i `/api/status` (`mqtt_connected`, `errors`). Er `MQTT_HOST`, brugernavn og adgangskode rigtige i `.env`? "Not authorized" eller "Bad user name or password" i fejlen betyder forkert login. |
+| Andet program skal også bruge bussen | Brug mbusd: `docker compose --profile mbusd up -d`, sæt `MODBUS_HOST=mbusd` i `.env` og fjern `devices:` under growatt-control. Så taler begge Modbus-TCP på 127.0.0.1:5020. |
 | SOC vises som "–" | Input 1014 giver ikke 0–100 på din firmware. Se scannet og ret `read_live()` i `app/inverter.py`. |
 | "Eloverblik afviste token" | Tokenen er udløbet eller slettet. Opret en ny på eloverblik.dk og indsæt den under Indstillinger → Elpris. Indtil da bruges netselskabets offentlige prisliste. |
 | "Kunne ikke hente tariffer" | Energi Data Service svarede ikke. Planen bruger det faste tillæg og prøver igen om 15 min. Tarifferne hentes ellers hver 6. time. |
@@ -296,7 +317,8 @@ APP_PASSWORD=dev-dev-dev MODBUS_HOST=sim DATA_DIR=./data uvicorn --factory app.m
 - [crishoj/growatt-peak-shaver](https://github.com/crishoj/growatt-peak-shaver) – den afprøvede skrivesekvens
 - [0xAHA Growatt Modbus: Battery & Scheduling](https://0xaha.github.io/Growatt_ModbusTCP/controls/battery-scheduling/)
 - [8none1 SPH registers](https://github.com/8none1/growatt_sph_nodered/blob/main/registers.md)
-- [3cky/mbusd](https://github.com/3cky/mbusd)
+- [GavChap/growatt-sph-rs485-to-mqtt](https://github.com/GavChap/growatt-sph-rs485-to-mqtt) – registerkort og MQTT-topics
+- [3cky/mbusd](https://github.com/3cky/mbusd) – valgfri deling af bussen
 - [Energi Data Service – DayAheadPrices](https://www.energidataservice.dk/guides/api-guides)
 - [Energi Data Service – DatahubPricelist](https://www.energidataservice.dk/tso-electricity/DatahubPricelist) – nettariffer, Energinets tariffer og elafgift
 - [Eloverblik Customer API](https://api.eloverblik.dk/customerapi/index.html) – `getchargelinkswithcharges`

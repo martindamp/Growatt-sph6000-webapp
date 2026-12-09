@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -26,6 +26,8 @@ def _env_bool(name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class Settings:
+    # Empty modbus_host = talk RTU straight to the USB-RS485 adapter at serial_device.
+    # "sim" = built-in simulator. Anything else = Modbus-TCP host (e.g. mbusd).
     modbus_host: str
     modbus_port: int
     modbus_device_id: int
@@ -36,6 +38,9 @@ class Settings:
     tz: ZoneInfo
     settle_seconds: float
     tick_seconds: float
+    serial_device: str = "/dev/ttyUSB0"
+    serial_baudrate: int = 9600
+    telemetry: "TelemetrySettings" = field(default_factory=lambda: TelemetrySettings())
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -50,9 +55,11 @@ class Settings:
             raise SystemExit("PRICE_AREA skal være DK1 (Vestdanmark) eller DK2 (Østdanmark).")
         return cls(
             # "sim" runs against a built-in simulated inverter (development / demo).
-            modbus_host=os.environ.get("MODBUS_HOST", "mbusd"),
+            modbus_host=os.environ.get("MODBUS_HOST", "").strip(),
             modbus_port=int(os.environ.get("MODBUS_PORT", "5020")),
             modbus_device_id=int(os.environ.get("MODBUS_DEVICE_ID", "1")),
+            serial_device=os.environ.get("SERIAL_DEVICE", "/dev/ttyUSB0"),
+            serial_baudrate=int(os.environ.get("SERIAL_BAUDRATE", "9600")),
             app_password=password,
             price_area=area,
             dry_run=_env_bool("DRY_RUN", True),
@@ -60,6 +67,41 @@ class Settings:
             tz=ZoneInfo(os.environ.get("LOCAL_TZ", "Europe/Copenhagen")),
             settle_seconds=float(os.environ.get("SETTLE_SECONDS", "2")),
             tick_seconds=float(os.environ.get("TICK_SECONDS", "60")),
+            telemetry=TelemetrySettings.from_env(),
+        )
+
+    @property
+    def modbus_where(self) -> str:
+        if self.modbus_host == "sim":
+            return "simulator"
+        if self.modbus_host:
+            return f"Modbus-TCP {self.modbus_host}:{self.modbus_port}"
+        return f"USB {self.serial_device} ({self.serial_baudrate} baud)"
+
+
+@dataclass(frozen=True)
+class TelemetrySettings:
+    """Raw readings to MQTT with Home Assistant discovery, as the old
+    growatt-sph-rs485-to-mqtt reader did. Empty mqtt_host = telemetry off."""
+
+    interval: float = 5.0
+    mqtt_host: str = ""
+    mqtt_port: int = 1883
+    mqtt_username: str = ""
+    mqtt_password: str = ""
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.mqtt_host)
+
+    @classmethod
+    def from_env(cls) -> "TelemetrySettings":
+        return cls(
+            interval=max(1.0, float(os.environ.get("TELEMETRY_SECONDS", "5"))),
+            mqtt_host=os.environ.get("MQTT_HOST", "").strip(),
+            mqtt_port=int(os.environ.get("MQTT_PORT", "1883")),
+            mqtt_username=os.environ.get("MQTT_USERNAME", ""),
+            mqtt_password=os.environ.get("MQTT_PASSWORD", ""),
         )
 
 

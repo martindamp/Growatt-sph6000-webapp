@@ -1,8 +1,32 @@
 services:
-  # Owns the USB-RS485 adapter and shares it as Modbus-TCP, so your existing
-  # reader script and this app can use the bus at the same time.
+  # The app owns the USB-RS485 adapter itself (Modbus RTU), and does both jobs on the
+  # one bus: controlling the battery and publishing readings to MQTT every few seconds
+  # (what growatt-sph-rs485-to-mqtt used to do). Only one program may open the port.
+  growatt-control:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Inside the container the adapter is always /dev/ttyUSB0 (mapped below).
+      # MQTT_HOST/-PORT/-USERNAME/-PASSWORD come from .env (empty host = no MQTT).
+      SERIAL_DEVICE: /dev/ttyUSB0
+    devices:
+      - "${SERIAL_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
+    # The app runs as a non-root user; the serial device belongs to the host's
+    # dialout group (gid 20 on Debian/Ubuntu; check with: stat -c %g /dev/ttyUSB0).
+    group_add:
+      - "${SERIAL_GID:-20}"
+    volumes:
+      - growatt-data:/data
+    ports:
+      - "8080:8080"
+
+  # Optional: share the bus as Modbus-TCP with another program instead of letting the
+  # app own the port. Start with `docker compose --profile mbusd up -d`, set
+  # MODBUS_HOST=mbusd in .env and remove the `devices:` entry above.
   mbusd:
     image: 3cky/mbusd:latest
+    profiles: ["mbusd"]
     restart: unless-stopped
     devices:
       - "${SERIAL_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
@@ -10,23 +34,8 @@ services:
       - ./mbusd/mbusd.conf:/etc/mbusd.conf:ro
     ports:
       # Only on this machine: Modbus has no authentication, and anyone who can
-      # reach this port can write to the inverter. Your existing script runs here
-      # and connects to 127.0.0.1:5020.
+      # reach this port can write to the inverter.
       - "127.0.0.1:5020:5020"
-
-  growatt-control:
-    build: .
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      MODBUS_HOST: mbusd
-      MODBUS_PORT: "5020"
-    volumes:
-      - growatt-data:/data
-    ports:
-      - "8080:8080"
-    depends_on:
-      - mbusd
 
 volumes:
   growatt-data:

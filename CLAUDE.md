@@ -1,13 +1,15 @@
 # CLAUDE.md — growatt-sph6000-webapp
 
-Web app that controls a Growatt SPH 6000TL3 BH-UP over local Modbus (via mbusd).
+Web app that controls a Growatt SPH 6000TL3 BH-UP over local Modbus RTU on a USB-RS485
+adapter, and publishes its readings to MQTT (replaces the old growatt-sph-rs485-to-mqtt reader).
 FastAPI backend in `app/`, vanilla JS page in `web/`, Docker Compose deploy.
 UI text, README and log messages are Danish; code and comments English.
 
 ## Commands
 - Tests: `python -m pytest` (no hardware; uses `SimTransport`)
 - Run locally: `APP_PASSWORD=dev-dev-dev MODBUS_HOST=sim DATA_DIR=./data uvicorn --factory app.main:create_app --port 8080`
-- Read-only register scan / bus soak test: `python tools/scan_registers.py --host ... [--soak MIN]`
+- Read-only register scan / bus soak test: `python tools/scan_registers.py --serial /dev/ttyUSB0 [--soak MIN]`
+  (or `--host` for Modbus-TCP)
 
 ## Invariants (don't break)
 - Control = registers 1102 + 1092 only. Write order lives in `inverter.plan_writes()`:
@@ -41,9 +43,19 @@ UI text, README and log messages are Danish; code and comments English.
 - Chart colours for the three states and for sol/forbrug (`--c-pv`, `--c-load`) are validated
   (dataviz validator, dark) against `--card` #1a1d27; re-validate if you change either.
   The chart is three panels on one hour axis: never put kWh and kr on one y-axis.
+- One process owns the serial port. Controller and telemetry share ONE transport; its lock
+  keeps the RTU bus single-master. Never open a second client on the port.
+- Telemetry (`app/telemetry.py`) only reads. Keys, topics `inverter/growattmqtt/<key>`,
+  discovery `unique_id` `growatt_<key>` and the units (incl. lowercase "w"/"v"/"kwh") are
+  copied from the old sph.json: Home Assistant entities/statistics hang on them, don't "fix".
+  InfluxDB/Grafana from the old project were dropped on purpose (owner doesn't use them).
+- Transport choice: `MODBUS_HOST` empty → serial (`SERIAL_DEVICE`, `SERIAL_BAUDRATE`),
+  `sim` → simulator, otherwise Modbus-TCP (mbusd, optional compose profile).
 
 ## Gotchas
-- pymodbus 3.10+ uses `device_id=` (not `slave=`); `client.close()` is sync.
+- pymodbus 3.10+ uses `device_id=` (not `slave=`); `client.close()` is sync. Async clients
+  need a running event loop at construction (uvicorn's factory call has one; tests must wrap).
+- The container runs as uid 1000: serial access via `group_add` `SERIAL_GID` (dialout, 20).
 - Live input registers (1014 SOC etc.) are unconfirmed on this exact model; the scan shows them.
 - The load profile is learned from `read_live()` load_w/pv_w (table `energy_hour`); wrong live
   registers mean a wrong plan.

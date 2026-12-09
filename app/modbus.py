@@ -1,4 +1,5 @@
-"""Modbus transport: the real one (Modbus-TCP via mbusd) and an in-memory simulator.
+"""Modbus transports: USB-RS485 (RTU, the default), Modbus-TCP (e.g. via mbusd) and an
+in-memory simulator.
 
 Everything above this module talks to the small `Transport` interface, so the
 control logic and the tests never need hardware.
@@ -8,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import Protocol, Sequence
 
-from pymodbus.client import AsyncModbusTcpClient
+from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 
 
 class ModbusError(RuntimeError):
@@ -23,19 +24,24 @@ class Transport(Protocol):
     async def close(self) -> None: ...
 
 
-class ModbusTcpTransport:
-    """One connection, one request at a time (asyncio lock), reconnect on demand."""
+class _PymodbusTransport:
+    """One connection, one request at a time (asyncio lock), reconnect on demand.
 
-    def __init__(self, host: str, port: int, device_id: int = 1, timeout: float = 3.0):
-        self.host, self.port, self.device_id = host, port, device_id
-        self._client = AsyncModbusTcpClient(host, port=port, timeout=timeout, retries=2)
+    The lock matters most on the serial line: RTU is single-master, and the telemetry
+    poller and the controller share this one transport.
+    """
+
+    def __init__(self, client, device_id: int, where: str):
+        self._client = client
+        self.device_id = device_id
+        self.where = where
         self._lock = asyncio.Lock()
 
     async def _ensure(self) -> None:
         if not self._client.connected:
             await self._client.connect()
             if not self._client.connected:
-                raise ModbusError(f"Kan ikke forbinde til Modbus-TCP {self.host}:{self.port}")
+                raise ModbusError(f"Kan ikke forbinde til {self.where}")
 
     async def _call(self, what: str, fn, *args, **kwargs):
         async with self._lock:
@@ -70,6 +76,25 @@ class ModbusTcpTransport:
 
     async def close(self) -> None:
         self._client.close()
+
+
+class ModbusSerialTransport(_PymodbusTransport):
+    """USB-RS485 adapter straight on the inverter's RS485 port (Modbus RTU)."""
+
+    def __init__(self, device: str, baudrate: int = 9600, device_id: int = 1,
+                 timeout: float = 1.0):
+        client = AsyncModbusSerialClient(device, baudrate=baudrate, bytesize=8, parity="N",
+                                         stopbits=1, timeout=timeout, retries=2)
+        super().__init__(client, device_id, f"seriel port {device} ({baudrate} baud)")
+
+
+class ModbusTcpTransport(_PymodbusTransport):
+    """Modbus-TCP, e.g. through mbusd when another program must share the bus."""
+
+    def __init__(self, host: str, port: int, device_id: int = 1, timeout: float = 3.0):
+        self.host, self.port = host, port
+        client = AsyncModbusTcpClient(host, port=port, timeout=timeout, retries=2)
+        super().__init__(client, device_id, f"Modbus-TCP {host}:{port}")
 
 
 class SimTransport:
@@ -115,6 +140,10 @@ class SimTransport:
         values = {
             0: 1,
             1: 0, 2: pv_w * 10,
+            5: 0, 6: pv_w * 4,          # PV1 40 %
+            9: 0, 10: pv_w * 6,         # PV2 60 %
+            35: 0, 36: (pv_w + batt_dis) * 10,
+            37: 5000, 38: 2300,         # 50.00 Hz, 230.0 V
             1009: 0, 1010: batt_dis * 10,
             1011: 0, 1012: batt_chg * 10,
             1013: 2016,
