@@ -102,10 +102,10 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     config = ConfigStore(settings.data_dir / "config.json")
     inverter = Inverter(transport, store, settings.tz, lambda: config.config.write_budget,
                         dry_run=settings.dry_run, settle_seconds=settings.settle_seconds)
-    prices = PriceService(settings.price_area, settings.tz)
+    prices = PriceService(settings.price_area, settings.tz, store=store)
     solar = SolarForecast()
     eloverblik = Eloverblik.from_env(settings.data_dir)
-    tariffs = TariffService(settings.tz, eloverblik=eloverblik)
+    tariffs = TariffService(settings.tz, eloverblik=eloverblik, store=store)
     controller = Controller(inverter, prices, store, config, settings.tick_seconds, solar, tariffs)
     # Always on: it reads the live figures for the page every LIVE_SECONDS; MQTT is optional.
     telemetry = Telemetry.from_settings(transport, settings.telemetry, settings.tz)

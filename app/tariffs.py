@@ -22,17 +22,20 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from .config import UserConfig
 from .eloverblik import ChargeSeries, Eloverblik, EloverblikError
+from .prices import rate_limit_wait
 
 API_URL = "https://api.energidataservice.dk/dataset/DatahubPricelist"
 ENERGINET_GLN = "5790000432752"
 # Transmission tariff, system tariff, electricity tax (household rate)
 ENERGINET_CODES = ("40000", "41000", "EA-001")
+PUBLIC_STORE_KEY = "tariffs_public"
 VAT = 0.25
 REFRESH = timedelta(hours=6)
 COMPANIES_REFRESH = timedelta(days=1)
@@ -133,6 +136,10 @@ class TariffService:
     elo_error: str | None = None
     elo_meter_errors: list[str] = field(default_factory=list)
     _elo_retry: datetime | None = None
+    # app.store.Store: the last public price list survives restarts. Tariffs change a few
+    # times a year, so a stale copy is far better than falling back to "spot only".
+    store: Any = None
+    _loaded: bool = False
 
     @property
     def stamp(self) -> tuple:
@@ -175,11 +182,22 @@ class TariffService:
             return
         self.elo_series, self.elo_fetched_at, self.elo_error, self._elo_retry = series, now, None, None
 
+    def _load_cached(self, key: tuple) -> None:
+        self._loaded = True
+        saved = self.store.get(PUBLIC_STORE_KEY) if self.store else None
+        if not saved or tuple(saved.get("key") or ()) != key:
+            return
+        self.grid = parse_charges(saved["grid"], self.tz).get(key[1], [])
+        self.energinet = parse_charges(saved["tso"], self.tz)
+        self._key, self.fetched_at = key, datetime.fromisoformat(saved["fetched_at"])
+
     async def _refresh_public(self, cfg: UserConfig, now: datetime) -> None:
         key = (cfg.grid_gln, cfg.grid_tariff_code)
         if not all(key):
             self.grid, self.energinet, self.fetched_at, self.error, self._key = [], {}, None, None, None
             return
+        if not self._loaded:
+            self._load_cached(key)
         if key == self._key and self.fetched_at and now - self.fetched_at < REFRESH:
             return
         if key == self._key and self._retry_after and now < self._retry_after:
@@ -195,10 +213,17 @@ class TariffService:
                                       "ChargeTypeCode": list(ENERGINET_CODES)}),
                 "sort": "ValidFrom desc", "limit": "60"})
         except (httpx.HTTPError, ValueError) as exc:
-            self._key, self._retry_after = key, now + timedelta(minutes=15)
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            self.error = ("Kunne ikke hente tariffer fra Energi Data Service"
-                          + (f" (HTTP {status})." if status else f" ({type(exc).__name__})."))
+            resp = getattr(exc, "response", None)
+            if key != self._key:  # another grid company: the old tariffs don't apply
+                self.grid, self.energinet, self.fetched_at = [], {}, None
+            self._key, self._retry_after = key, now + rate_limit_wait(resp, timedelta(minutes=15))
+            status = getattr(resp, "status_code", None)
+            if self.grid:
+                self.error = None  # keep using the last tariffs; they are valid for months
+            else:
+                self.error = ("Kunne ikke hente tariffer fra Energi Data Service"
+                              + (f" (HTTP {status})." if status else f" ({type(exc).__name__}).")
+                              + " Prøver igen snart.")
             return
         finally:
             if self.client is None:
@@ -206,6 +231,9 @@ class TariffService:
         self.grid = parse_charges(grid, self.tz).get(cfg.grid_tariff_code, [])
         self.energinet = parse_charges(tso, self.tz)
         self._key, self.fetched_at, self._retry_after = key, now, None
+        if self.store and self.grid:
+            self.store.put(PUBLIC_STORE_KEY, {"key": list(key), "grid": grid, "tso": tso,
+                                              "fetched_at": now.isoformat()})
         self.error = None if self.grid else "Netselskabets tarif blev ikke fundet – tjek valget under Indstillinger."
 
     async def load_companies(self, now: datetime | None = None) -> list[dict]:

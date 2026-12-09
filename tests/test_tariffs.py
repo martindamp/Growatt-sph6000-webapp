@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -115,3 +115,42 @@ def test_supplier_addon_is_entered_as_on_the_contract():
     assert abs(supplier_excl_vat(cfg) - 0.052) < 1e-12
     # settings saved before the change (kr excl. VAT) are converted
     assert UserConfig.model_validate({"supplier_addon": 0.052}).supplier_ore == 6.5
+
+
+def test_tariffs_survive_restart_and_rate_limit(tmp_path):
+    from app.store import Store
+    store = Store(tmp_path / "t.db")
+    cfg = UserConfig(grid_gln=GLN, grid_tariff_code="DT_C_01", buy_addon=0.0)
+    svc = service()
+    svc.store = store
+    asyncio.run(svc.refresh(cfg, utc(2026, 12, 4, 8)))
+    peak = svc.buy_price(utc(2026, 12, 4, 16), 1.0, cfg)
+
+    calls = []
+    def limited(request):
+        calls.append(1)
+        return httpx.Response(429, headers={"Retry-After": "28"})
+    again = TariffService(TZ, client=httpx.AsyncClient(transport=httpx.MockTransport(limited)),
+                          store=store)                       # restarted, EDS busy
+    later = utc(2026, 12, 4, 20)                             # past REFRESH: it tries, gets 429
+    asyncio.run(again.refresh(cfg, later))
+    assert calls and again.error is None and again.source_at(utc(2026, 12, 4, 16)) == "offentlig"
+    assert again.buy_price(utc(2026, 12, 4, 16), 1.0, cfg) == peak   # not "spot + 0"
+    n = len(calls)
+    asyncio.run(again.refresh(cfg, later + timedelta(seconds=20)))   # waits as asked
+    assert len(calls) == n
+    asyncio.run(again.refresh(cfg, later + timedelta(seconds=40)))
+    assert len(calls) > n
+
+
+def test_cached_tariffs_of_another_company_are_not_used(tmp_path):
+    from app.store import Store
+    store = Store(tmp_path / "t.db")
+    svc = service()
+    svc.store = store
+    asyncio.run(svc.refresh(UserConfig(grid_gln=GLN, grid_tariff_code="DT_C_01"), utc(2026, 12, 4, 8)))
+    other = UserConfig(grid_gln="5790000000000", grid_tariff_code="X", buy_addon=0.5)
+    down = TariffService(TZ, client=httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(503))), store=store)
+    asyncio.run(down.refresh(other, utc(2026, 12, 4, 9)))
+    assert down.source_at(utc(2026, 12, 4, 16)) is None and "503" in down.error

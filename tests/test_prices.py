@@ -51,5 +51,32 @@ def test_service_fetch_and_429():
     assert len(svc.day_hours(DAY)) == 24
     asyncio.run(svc.refresh(now + timedelta(hours=2)))  # due again -> 429
     assert "429" in svc.error and len(svc.hours) == 24   # keeps old prices
-    asyncio.run(svc.refresh(now + timedelta(hours=2, minutes=5)))  # backing off
+    asyncio.run(svc.refresh(now + timedelta(hours=2, seconds=20)))  # backing off
     assert len(calls) == 2
+    asyncio.run(svc.refresh(now + timedelta(hours=2, minutes=1)))  # 429 waits ~30 s, not 15 min
+    assert len(calls) == 3 and svc.error is None
+
+
+def test_rate_limit_wait_follows_retry_after():
+    from app.prices import rate_limit_wait
+    assert rate_limit_wait(httpx.Response(429, headers={"Retry-After": "28"})) == timedelta(seconds=30)
+    assert rate_limit_wait(httpx.Response(429, headers={"Retry-After": "1"})) == timedelta(seconds=10)
+    assert rate_limit_wait(httpx.Response(429, headers={"Retry-After": "9999"})) == timedelta(minutes=15)
+    assert rate_limit_wait(httpx.Response(429)) == timedelta(seconds=32)
+    assert rate_limit_wait(httpx.Response(503)) == timedelta(minutes=5)
+
+
+def test_prices_survive_a_restart_when_rate_limited(tmp_path):
+    from app.store import Store
+    payload = {"records": [{"TimeUTC": (START + timedelta(minutes=15 * i)).strftime("%Y-%m-%dT%H:%M:%S"),
+                            "DayAheadPriceDKK": PRICES[i // 4] * 1000} for i in range(96)]}
+    store = Store(tmp_path / "t.db")
+    ok = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=payload)))
+    now = START + timedelta(hours=3)
+    asyncio.run(PriceService("DK1", TZ, client=ok, store=store).refresh(now))
+
+    limited = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(429, headers={"Retry-After": "20"})))
+    svc = PriceService("DK1", TZ, client=limited, store=store)   # "restarted"
+    asyncio.run(svc.refresh(now + timedelta(hours=2)))
+    assert len(svc.hours) == 24 and svc.by_hour()[START + timedelta(hours=3)] == PRICES[3]
