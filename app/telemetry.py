@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 STATE_TOPIC = "inverter/growattmqtt/{key}"
 DISCOVERY_TOPIC = "homeassistant/sensor/growatt_{key}/config"
 ERROR_LOG_EVERY = 300  # seconds between repeated error messages per source
+CONNECT_WAIT = 15      # seconds the first poll waits for the MQTT broker at startup
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,13 @@ class MqttSink:
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
         self.connected = False
 
+    async def wait_connected(self, timeout: float) -> bool:
+        """Wait until the broker accepted or refused us, at most `timeout` seconds."""
+        deadline = time.monotonic() + timeout
+        while not self.connected and self.refused is None and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        return self.connected
+
     def publish_values(self, fields: dict[str, float]) -> None:
         if not self.connected:
             why = f" (brokeren svarede: {self.refused})" if self.refused else ""
@@ -203,6 +211,10 @@ class Telemetry:
         return fields
 
     async def run(self) -> None:
+        if self.mqtt:
+            # connect_async() returns at once; without this wait the first poll would
+            # report "ikke forbundet" on every start, though nothing is wrong.
+            await self.mqtt.wait_connected(CONNECT_WAIT)
         while True:
             started = time.monotonic()
             try:

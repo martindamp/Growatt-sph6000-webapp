@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import logging
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -71,7 +72,19 @@ def _valid(secret: bytes, token: str | None) -> bool:
     return hmac.compare_digest(token, _sign(secret, int(expires)))
 
 
+def _app_logging() -> None:
+    """Show the app's own INFO messages (e.g. "Forbundet til MQTT", "virker igen") in
+    `docker compose logs`; uvicorn only sets up its own loggers."""
+    logger = logging.getLogger("app")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+
+
 def create_app(settings: Settings | None = None, transport: Transport | None = None) -> FastAPI:
+    _app_logging()
     settings = settings or Settings.from_env()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     secret = _secret(settings.data_dir)

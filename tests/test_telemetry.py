@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -136,3 +137,39 @@ def test_app_uses_serial_transport_by_default(tmp_path, monkeypatch):
     app = run(build())
     assert isinstance(app.state.inverter.t, ModbusSerialTransport)
     assert app.state.telemetry is None
+
+
+def test_first_poll_waits_for_the_broker():
+    """No "ikke forbundet" at startup just because the broker hadn't answered yet."""
+    class SlowMqtt(FakeMqtt):
+        refused = None
+
+        async def wait_connected(self, timeout):
+            await asyncio.sleep(0.05)
+            self.connected = True
+            return True
+
+    async def go():
+        mqtt = SlowMqtt(connected=False)
+        tel = Telemetry(SimTransport(), TelemetrySettings(interval=60), mqtt)
+        task = asyncio.create_task(tel.run())
+        await asyncio.sleep(0.2)
+        task.cancel()
+        return tel, mqtt
+
+    tel, mqtt = run(go())
+    assert tel.errors == {} and mqtt.sent
+
+
+def test_wait_connected_gives_up(monkeypatch):
+    import app.telemetry as t
+
+    async def go():
+        sink = t.MqttSink.__new__(t.MqttSink)
+        sink.connected, sink.refused = False, None
+        start = time.monotonic()
+        ok = await sink.wait_connected(0.3)
+        return ok, time.monotonic() - start
+
+    ok, waited = run(go())
+    assert not ok and 0.25 < waited < 1.0
