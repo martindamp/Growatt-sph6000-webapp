@@ -23,7 +23,8 @@ UI text, README and log messages are Danish; code and comments English.
   hour is always NORMAL and never a grid-charge hour; exported solar is worth 0; grid charge
   only in real-price (not estimated) hours, not in the last `TAIL_HOURS`, and only above `min_gain`.
 - Open-Meteo radiation is the mean of the PRECEDING hour: value stamped T → hour T−1h.
-  Azimuth 0 = south, −90 = east.
+  Azimuth 0 = south, −90 = east (config.json, Open-Meteo). The page shows compass degrees
+  (south 180, east 90) and converts only in `web/app.js` (`compassFromAzimuth`).
 - The user's location lives only in `config.json` on their machine; never commit one.
 - Buy price per hour (`tariffs.TariffService.buy_price`): (spot + supplier add-on + grid
   tariff + Energinet 40000/41000 + tax EA-001) × 1.25, from public `DatahubPricelist`.

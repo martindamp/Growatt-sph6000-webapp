@@ -162,7 +162,7 @@
             <label>Regn med denne andel af prognosen (0,2–1)
               <input type="number" name="solar_factor" step="0.05" min="0.2" max="1" /></label>
           </div>
-          <p class="muted small">Retning: 0 = syd, −90 = øst, 90 = vest. Hældning: 0 = vandret, 90 = lodret.</p>
+          <p class="muted small">Retning i kompasgrader: 0 = nord, 90 = øst, 180 = syd, 270 = vest. Hældning: 0 = vandret, 90 = lodret.</p>
           <div id="planes"></div>
           <button type="button" id="add-plane" class="ghost">+ Tilføj panelflade</button>
         </fieldset>
@@ -249,7 +249,7 @@
     <label>Navn <input type="text" name="name" maxlength="30" /></label>
     <label>kWp <input type="number" name="kwp" step="0.1" min="0.1" max="50" required /></label>
     <label>Hældning ° <input type="number" name="tilt" step="1" min="0" max="90" required /></label>
-    <label>Retning ° <input type="number" name="azimuth" step="5" min="-180" max="180" required /></label>
+    <label>Retning ° <input type="number" name="compass" step="5" min="0" max="360" required /></label>
     <button type="button" class="ghost remove" aria-label="Fjern panelflade">Fjern</button>
   </div>
 </template>

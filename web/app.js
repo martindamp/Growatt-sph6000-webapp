@@ -448,9 +448,18 @@ function windowRow(w) {
   return node;
 }
 
+// The page shows compass degrees (north 0, east 90, south 180, west 270); the server and
+// Open-Meteo use azimuth from south (south 0, east -90, west 90). Convert only here.
+function compassFromAzimuth(az) { return (((Number(az) + 180) % 360) + 360) % 360; }
+function azimuthFromCompass(deg) {
+  const az = ((((Number(deg) - 180) % 360) + 540) % 360) - 180;  // -180..179
+  return az === -180 && Number(deg) === 360 ? 180 : az;
+}
+
 function planeRow(p) {
   const node = $("#plane-row").content.firstElementChild.cloneNode(true);
-  for (const k of ["name", "kwp", "tilt", "azimuth"]) $(`[name=${k}]`, node).value = p[k] ?? "";
+  for (const k of ["name", "kwp", "tilt"]) $(`[name=${k}]`, node).value = p[k] ?? "";
+  $("[name=compass]", node).value = p.azimuth == null ? "" : compassFromAzimuth(p.azimuth);
   $(".remove", node).addEventListener("click", () => node.remove());
   return node;
 }
@@ -519,7 +528,7 @@ function readForm() {
       name: $("[name=name]", n).value.trim(),
       kwp: Number($("[name=kwp]", n).value),
       tilt: Number($("[name=tilt]", n).value),
-      azimuth: Number($("[name=azimuth]", n).value),
+      azimuth: azimuthFromCompass($("[name=compass]", n).value),
     })),
   };
   for (const k of NUMS) out[k] = Number(f.elements[k].value);
