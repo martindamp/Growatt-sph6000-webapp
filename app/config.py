@@ -81,10 +81,11 @@ class Settings:
 
 @dataclass(frozen=True)
 class TelemetrySettings:
-    """Raw readings to MQTT with Home Assistant discovery, as the old
-    growatt-sph-rs485-to-mqtt reader did. Empty mqtt_host = telemetry off."""
+    """The fast live poller for the page, and the raw readings to MQTT with Home Assistant
+    discovery, as the old growatt-sph-rs485-to-mqtt reader did. Empty mqtt_host = no MQTT."""
 
-    interval: float = 5.0
+    interval: float = 5.0        # MQTT publish interval
+    live_interval: float = 2.0   # bus read interval, for "Lige nu" on the page
     mqtt_host: str = ""
     mqtt_port: int = 1883
     mqtt_username: str = ""
@@ -98,6 +99,7 @@ class TelemetrySettings:
     def from_env(cls) -> "TelemetrySettings":
         return cls(
             interval=max(1.0, float(os.environ.get("TELEMETRY_SECONDS", "5"))),
+            live_interval=max(1.0, float(os.environ.get("LIVE_SECONDS", "2"))),
             mqtt_host=os.environ.get("MQTT_HOST", "").strip(),
             mqtt_port=int(os.environ.get("MQTT_PORT", "1883")),
             mqtt_username=os.environ.get("MQTT_USERNAME", ""),

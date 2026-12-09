@@ -1,10 +1,11 @@
-"""Telemetry: the logic of the old growatt-sph-rs485-to-mqtt reader, folded into this app.
+"""Telemetry: the fast live poller, and the old growatt-sph-rs485-to-mqtt reader folded in.
 
-Every `interval` seconds the input registers 0-99 and 1000-1099 are read (two requests),
-decoded with the register map below (ported 1:1 from that project's mapping/sph.json) and
-published on MQTT: `inverter/growattmqtt/<key>` plus retained Home Assistant discovery under
-`homeassistant/sensor/growatt_<key>/config`, with the same unique_ids as before, so Home
-Assistant keeps its entities and statistics. (The old project's InfluxDB/Grafana output was
+Every `live_interval` seconds (default 2) the input registers 0-99 and 1000-1099 are read
+(two requests, about half a second at 9600 baud). They feed the page's "Lige nu" figures,
+and every `interval` seconds they are also decoded with the register map below (ported 1:1
+from that project's mapping/sph.json) and published on MQTT: `inverter/growattmqtt/<key>`
+plus retained Home Assistant discovery under `homeassistant/sensor/growatt_<key>/config`,
+with the same unique_ids as before, so Home Assistant keeps its entities and statistics. (The old project's InfluxDB/Grafana output was
 dropped on purpose: not used.)
 
 It shares the app's Modbus transport, whose lock keeps the RTU bus single-master. Telemetry
@@ -17,9 +18,12 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Sequence
+from zoneinfo import ZoneInfo
 
 from .config import TelemetrySettings
+from .inverter import decode_live
 from .modbus import ModbusError, Transport
 
 log = logging.getLogger(__name__)
@@ -27,7 +31,7 @@ log = logging.getLogger(__name__)
 STATE_TOPIC = "inverter/growattmqtt/{key}"
 DISCOVERY_TOPIC = "homeassistant/sensor/growatt_{key}/config"
 ERROR_LOG_EVERY = 300  # seconds between repeated error messages per source
-CONNECT_WAIT = 15      # seconds the first poll waits for the MQTT broker at startup
+CONNECT_GRACE = 15     # seconds after start in which "not connected yet" is not an error
 
 
 @dataclass(frozen=True)
@@ -88,13 +92,30 @@ def decode(metric: Metric, block: Sequence[int], start: int) -> float:
     return round(float(raw) * metric.mul, 1)
 
 
-async def read_metrics(transport: Transport) -> dict[str, float]:
-    blocks = {start: await transport.read_input(start, count) for start, count in GROUPS}
+async def read_blocks(transport: Transport) -> dict[int, list[int]]:
+    return {start: await transport.read_input(start, count) for start, count in GROUPS}
+
+
+def decode_metrics(blocks: dict[int, list[int]]) -> dict[str, float]:
     out: dict[str, float] = {}
     for m in METRICS:
         start, _ = _group_of(m)
         out[m.key] = decode(m, blocks[start], start)
     return out
+
+
+def register_reader(blocks: dict[int, list[int]]):
+    """`at(reg)` over the blocks, for inverter.decode_live."""
+    def at(reg: int) -> int:
+        for start, count in GROUPS:
+            if start <= reg < start + count:
+                return blocks[start][reg - start]
+        raise KeyError(reg)
+    return at
+
+
+async def read_metrics(transport: Transport) -> dict[str, float]:
+    return decode_metrics(await read_blocks(transport))
 
 
 # --- MQTT -----------------------------------------------------------------------
@@ -121,7 +142,9 @@ class MqttSink:
 
         self.host, self.port = host, port
         self.connected = False
+        self.ever_connected = False
         self.refused: str | None = None  # the broker's reason for the last refused login
+        self.started = time.monotonic()
         self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="growatt-control")
         if username:
             self._client.username_pw_set(username, password or None)
@@ -135,7 +158,7 @@ class MqttSink:
         if reason_code.is_failure:
             self.refused = str(reason_code)
             return
-        self.connected, self.refused = True, None
+        self.connected, self.ever_connected, self.refused = True, True, None
         log.info("Forbundet til MQTT %s:%s", self.host, self.port)
         for m in METRICS:
             client.publish(DISCOVERY_TOPIC.format(key=m.key), discovery_payload(m), retain=True)
@@ -143,12 +166,12 @@ class MqttSink:
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
         self.connected = False
 
-    async def wait_connected(self, timeout: float) -> bool:
-        """Wait until the broker accepted or refused us, at most `timeout` seconds."""
-        deadline = time.monotonic() + timeout
-        while not self.connected and self.refused is None and time.monotonic() < deadline:
-            await asyncio.sleep(0.1)
-        return self.connected
+    @property
+    def starting(self) -> bool:
+        """Still waiting for the first answer from the broker, shortly after start:
+        connect_async() returns at once, so "not connected" here is not an error."""
+        return (not self.ever_connected and self.refused is None
+                and time.monotonic() - self.started < CONNECT_GRACE)
 
     def publish_values(self, fields: dict[str, float]) -> None:
         if not self.connected:
@@ -165,20 +188,27 @@ class MqttSink:
 # --- poller ---------------------------------------------------------------------
 
 class Telemetry:
-    def __init__(self, transport: Transport, settings: TelemetrySettings, mqtt: MqttSink | None):
+    def __init__(self, transport: Transport, settings: TelemetrySettings, mqtt: MqttSink | None,
+                 tz: ZoneInfo | None = None):
         self.t = transport
-        self.interval = settings.interval
+        self.interval = settings.interval            # MQTT
+        self.live_interval = settings.live_interval  # page
         self.mqtt = mqtt
+        self.tz = tz or ZoneInfo("Europe/Copenhagen")
         self.last: dict[str, float] | None = None
         self.last_ts: int | None = None
+        self.live: dict | None = None
+        self.live_at: datetime | None = None
         self.errors: dict[str, str] = {}
         self._logged: dict[str, float] = {}
+        self._published: float | None = None  # monotonic time of the last MQTT publish
 
     @classmethod
-    def from_settings(cls, transport: Transport, settings: TelemetrySettings) -> "Telemetry":
+    def from_settings(cls, transport: Transport, settings: TelemetrySettings,
+                      tz: ZoneInfo | None = None) -> "Telemetry":
         mqtt = (MqttSink(settings.mqtt_host, settings.mqtt_port, settings.mqtt_username,
                          settings.mqtt_password) if settings.mqtt_host else None)
-        return cls(transport, settings, mqtt)
+        return cls(transport, settings, mqtt, tz)
 
     def _fail(self, source: str, exc: Exception) -> None:
         msg = str(exc) or type(exc).__name__
@@ -192,39 +222,57 @@ class Telemetry:
         if self.errors.pop(source, None) is not None:
             log.info("Telemetri (%s) virker igen", source)
 
+    def fresh_live(self, now: datetime | None = None) -> dict | None:
+        """The latest live figures, unless they are too old to show as "now"."""
+        if self.live is None or self.live_at is None:
+            return None
+        now = now or datetime.now(self.tz)
+        max_age = max(10.0, 5 * self.live_interval)
+        return self.live if (now - self.live_at).total_seconds() <= max_age else None
+
     async def poll_once(self) -> dict[str, float] | None:
         try:
-            fields = await read_metrics(self.t)
+            blocks = await read_blocks(self.t)
         except ModbusError as exc:
             self._fail("modbus", exc)
             return None
         self._ok("modbus")
-        ts = int(time.time())
-        self.last, self.last_ts = fields, ts
+        self.live = decode_live(register_reader(blocks))
+        self.live_at = datetime.now(self.tz)
+        fields = decode_metrics(blocks)
+        self.last, self.last_ts = fields, int(time.time())
 
-        if self.mqtt:
+        now = time.monotonic()
+        due = self._published is None or now - self._published >= self.interval - 0.1
+        if self.mqtt and due:
+            if not self.mqtt.connected and self.mqtt.starting:
+                return fields  # try again next poll, without calling it an error
             try:
                 self.mqtt.publish_values(fields)
+                self._published = now  # only on success: while down, retry every poll
                 self._ok("mqtt")
             except Exception as exc:  # broker down etc.: keep polling regardless
                 self._fail("mqtt", exc)
         return fields
 
     async def run(self) -> None:
-        if self.mqtt:
-            # connect_async() returns at once; without this wait the first poll would
-            # report "ikke forbundet" on every start, though nothing is wrong.
-            await self.mqtt.wait_connected(CONNECT_WAIT)
         while True:
             started = time.monotonic()
             try:
                 await self.poll_once()
             except Exception:  # never let the loop die
                 log.exception("telemetri fejlede")
-            await asyncio.sleep(max(0.5, self.interval - (time.monotonic() - started)))
+            now = time.monotonic()
+            wait = self.live_interval - (now - started)
+            if self.mqtt and self._published is not None:
+                # wake on the MQTT beat too, so a 15 s interval isn't stretched to 16 s
+                wait = min(wait, self._published + self.interval - now)
+            await asyncio.sleep(max(0.2, wait))
 
     def status(self) -> dict:
         return {
+            "live_seconds": self.live_interval,
+            "mqtt_seconds": self.interval,
             "mqtt": bool(self.mqtt),
             "mqtt_connected": self.mqtt.connected if self.mqtt else None,
             "last": self.last,

@@ -107,25 +107,24 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
     eloverblik = Eloverblik.from_env(settings.data_dir)
     tariffs = TariffService(settings.tz, eloverblik=eloverblik)
     controller = Controller(inverter, prices, store, config, settings.tick_seconds, solar, tariffs)
-    telemetry = (Telemetry.from_settings(transport, settings.telemetry)
-                 if settings.telemetry.enabled else None)
+    # Always on: it reads the live figures for the page every LIVE_SECONDS; MQTT is optional.
+    telemetry = Telemetry.from_settings(transport, settings.telemetry, settings.tz)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         mode = "DRY RUN – intet skrives til inverteren" if settings.dry_run else "LIVE"
         store.log("info", f"Startet ({mode}), Modbus via {settings.modbus_where}")
         tasks = [asyncio.create_task(controller.run())]
-        if telemetry:
+        if telemetry.mqtt:
             store.log("info", f"Telemetri til MQTT {settings.telemetry.mqtt_host} hvert "
                       f"{telemetry.interval:g}. sekund")
-            tasks.append(asyncio.create_task(telemetry.run()))
+        tasks.append(asyncio.create_task(telemetry.run()))
         try:
             yield
         finally:
             for task in tasks:
                 task.cancel()
-            if telemetry:
-                await telemetry.close()
+            await telemetry.close()
             await transport.close()
 
     app = FastAPI(title="Growatt SPH styring", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -166,13 +165,21 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
         response.delete_cookie(COOKIE)
         return {"ok": True}
 
+    def _live() -> dict:
+        """The fast poller's figures when fresh, else the controller's (read each tick)."""
+        live = telemetry.fresh_live()
+        if live is None:
+            return {"live_updated": controller.status.get("updated")}
+        return {"live": live, "live_updated": telemetry.live_at.isoformat()}
+
     @app.get("/api/status", dependencies=[Depends(auth)])
     async def status():
         if not controller.status.get("ready"):
             await controller.tick()
         return {**controller.status, "price_area": settings.price_area, "tz": settings.tz.key,
                 "modbus": settings.modbus_where,
-                "telemetry": telemetry.status() if telemetry else None,
+                **_live(),
+                "telemetry": telemetry.status(),
                 "labels": {s.value: STATE_LABELS[s] for s in State}}
 
     @app.post("/api/override", dependencies=[Depends(auth)])

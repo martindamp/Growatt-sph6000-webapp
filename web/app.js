@@ -41,6 +41,7 @@ function watts(w) {
 // The server sends local wall-clock ISO strings ("2026-12-03T16:00:00+01:00"). Read the
 // clock straight from them so the page shows the inverter's time zone, not the browser's.
 function hhmm(iso) { return iso.slice(11, 16).replace(":", "."); }
+function hhmms(iso) { return iso.slice(11, 19).replaceAll(":", "."); }
 function hourOf(iso) { return Number(iso.slice(11, 13)); }
 let TZ = "Europe/Copenhagen";
 function fmtStamp(iso, opts) {  // for UTC timestamps (the log)
@@ -139,7 +140,8 @@ function renderStatus(s) {
   } else {
     text($("#t-grid"), "–"); text($("#t-grid-sub"), "");
   }
-  text($("#live-note"), s.updated ? `Opdateret ${hhmm(s.updated)}. Live-registre er ikke bekræftet på din inverter før registerscan.` : "");
+  const liveAt = s.live_updated || s.updated;
+  text($("#live-note"), liveAt ? `Opdateret ${hhmms(liveAt)}.` : "");
 
   // inverter card
   const kv = $("#inv-kv");
@@ -616,7 +618,7 @@ async function start() {
   refreshPlan();
   refreshLog();
   timers = [
-    setInterval(refreshStatus, 5000),
+    setInterval(refreshStatus, 2000),
     setInterval(refreshLog, 15000),
     setInterval(refreshPlan, 5 * 60 * 1000),
   ];

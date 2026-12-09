@@ -57,8 +57,9 @@ def test_discovery_payload_keeps_old_ids():
 
 
 class FakeMqtt:
-    def __init__(self, connected=True):
+    def __init__(self, connected=True, starting=False):
         self.connected = connected
+        self.starting = starting
         self.sent: dict[str, str] = {}
 
     def publish_values(self, fields):
@@ -136,40 +137,69 @@ def test_app_uses_serial_transport_by_default(tmp_path, monkeypatch):
 
     app = run(build())
     assert isinstance(app.state.inverter.t, ModbusSerialTransport)
-    assert app.state.telemetry is None
+    assert app.state.telemetry.t is app.state.inverter.t  # one transport, one bus master
+    assert app.state.telemetry.mqtt is None
 
 
-def test_first_poll_waits_for_the_broker():
-    """No "ikke forbundet" at startup just because the broker hadn't answered yet."""
-    class SlowMqtt(FakeMqtt):
-        refused = None
-
-        async def wait_connected(self, timeout):
-            await asyncio.sleep(0.05)
-            self.connected = True
-            return True
-
-    async def go():
-        mqtt = SlowMqtt(connected=False)
-        tel = Telemetry(SimTransport(), TelemetrySettings(interval=60), mqtt)
-        task = asyncio.create_task(tel.run())
-        await asyncio.sleep(0.2)
-        task.cancel()
-        return tel, mqtt
-
-    tel, mqtt = run(go())
+def test_not_yet_connected_at_startup_is_not_an_error():
+    """connect_async() returns at once: the first polls must not report "ikke forbundet"."""
+    mqtt = FakeMqtt(connected=False, starting=True)
+    tel = Telemetry(SimTransport(), TelemetrySettings(interval=5, live_interval=2), mqtt)
+    assert run(tel.poll_once()) is not None
+    assert tel.errors == {} and mqtt.sent == {}
+    mqtt.connected, mqtt.starting = True, False
+    run(tel.poll_once())  # publishes at once, not a full interval later
     assert tel.errors == {} and mqtt.sent
 
 
-def test_wait_connected_gives_up(monkeypatch):
+def test_mqtt_sink_starting_window():
     import app.telemetry as t
+    sink = t.MqttSink.__new__(t.MqttSink)
+    sink.connected, sink.ever_connected, sink.refused = False, False, None
+    sink.started = time.monotonic()
+    assert sink.starting
+    sink.refused = "Not authorized"
+    assert not sink.starting            # a refusal is reported at once
+    sink.refused, sink.started = None, time.monotonic() - t.CONNECT_GRACE - 1
+    assert not sink.starting            # and so is a broker that never answers
+    sink.started, sink.ever_connected = time.monotonic(), True
+    assert not sink.starting            # a later disconnect is an error too
 
-    async def go():
-        sink = t.MqttSink.__new__(t.MqttSink)
-        sink.connected, sink.refused = False, None
-        start = time.monotonic()
-        ok = await sink.wait_connected(0.3)
-        return ok, time.monotonic() - start
 
-    ok, waited = run(go())
-    assert not ok and 0.25 < waited < 1.0
+def test_live_every_poll_mqtt_on_its_own_interval(monkeypatch):
+    import app.telemetry as t
+    clock = [1000.0]
+    monkeypatch.setattr(t.time, "monotonic", lambda: clock[0])
+    mqtt = FakeMqtt()
+    published = []
+    mqtt.publish_values = lambda fields: published.append(clock[0])
+    tel = Telemetry(SimTransport(), TelemetrySettings(interval=15, live_interval=2), mqtt)
+    for _ in range(10):  # 10 polls, 2 s apart = 18 s
+        run(tel.poll_once())
+        assert tel.live and tel.live["pv_w"] == 1200
+        clock[0] += 2
+    assert published == [1000.0, 1016.0]
+
+
+def test_live_matches_the_controllers_own_read():
+    from zoneinfo import ZoneInfo
+    from app.inverter import Inverter
+
+    class Frozen(SimTransport):
+        def _step(self):  # keep SOC still so both reads see the same registers
+            pass
+
+    sim = Frozen()
+    tel = Telemetry(sim, TelemetrySettings(), None)
+    run(tel.poll_once())
+    inv = Inverter(sim, store=None, tz=ZoneInfo("Europe/Copenhagen"), budget_limit=lambda: 10)
+    assert tel.live == run(inv.read_live())
+
+
+def test_fresh_live_expires():
+    from datetime import timedelta
+    tel = Telemetry(SimTransport(), TelemetrySettings(live_interval=2), None)
+    assert tel.fresh_live() is None
+    run(tel.poll_once())
+    assert tel.fresh_live() == tel.live
+    assert tel.fresh_live(tel.live_at + timedelta(seconds=30)) is None

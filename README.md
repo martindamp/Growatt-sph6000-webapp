@@ -44,10 +44,13 @@ begge ting på samme forbindelse: styringen og aflæsningen til MQTT skiftes til
 
 ### MQTT og Home Assistant
 
+Appen læser inverteren hvert 2. sekund (`LIVE_SECONDS`), og "Lige nu" på siden viser de tal.
+En aflæsning tager cirka et halvt sekund ved 9600 baud, så bussen har god plads til styringen.
+
 Appen publicerer direkte til Home Assistants egen broker. Sæt `MQTT_HOST`, `MQTT_PORT`,
 `MQTT_USERNAME` og `MQTT_PASSWORD` i `.env` (filen committes aldrig). Hvert 5. sekund
-(`TELEMETRY_SECONDS`) læses input-registrene 0–99 og 1000–1099, og hver værdi
-publiceres på `inverter/growattmqtt/<navn>`. Ved hver forbindelse til brokeren sendes Home
+(`TELEMETRY_SECONDS`) publiceres hver værdi fra input-registrene 0–99 og 1000–1099 på
+`inverter/growattmqtt/<navn>`. Ved hver forbindelse til brokeren sendes Home
 Assistant discovery (retained) under `homeassistant/sensor/growatt_<navn>/config`.
 
 | Navn | Register | Betyder | Navn | Register | Betyder |

@@ -110,6 +110,26 @@ def _u32(hi: int, lo: int) -> int:
     return (hi << 16) | lo
 
 
+def decode_live(at: Callable[[int], int]) -> dict:
+    """The live figures from input registers 0-2 and 1009-1038; `at(reg)` gives one register.
+    Shared by the controller's own read and the fast poller in telemetry.py."""
+    def watts(reg: int) -> float:
+        return round(_u32(at(reg), at(reg + 1)) / 10.0)
+
+    soc = at(1014)
+    return {
+        "soc": soc if 0 <= soc <= 100 else None,
+        "pv_w": watts(1),
+        "battery_discharge_w": watts(1009),
+        "battery_charge_w": watts(1011),
+        "battery_v": at(1013) / 10.0,
+        "grid_import_w": watts(1021),
+        "grid_export_w": watts(1029),
+        "load_w": watts(1037),
+        "inverter_status": at(0),
+    }
+
+
 @dataclass
 class InverterState:
     state: State | None
@@ -190,25 +210,7 @@ class Inverter:
     async def read_live(self) -> dict:
         r0 = await self.t.read_input(0, 3)
         r1 = await self.t.read_input(1009, 30)  # 1009..1038
-
-        def at(reg: int) -> int:
-            return r1[reg - 1009]
-
-        def watts(reg: int) -> float:
-            return round(_u32(at(reg), at(reg + 1)) / 10.0)
-
-        soc = at(1014)
-        return {
-            "soc": soc if 0 <= soc <= 100 else None,
-            "pv_w": round(_u32(r0[1], r0[2]) / 10.0),
-            "battery_discharge_w": watts(1009),
-            "battery_charge_w": watts(1011),
-            "battery_v": at(1013) / 10.0,
-            "grid_import_w": watts(1021),
-            "grid_export_w": watts(1029),
-            "load_w": watts(1037),
-            "inverter_status": r0[0],
-        }
+        return decode_live(lambda reg: r0[reg] if reg < 3 else r1[reg - 1009])
 
     # --- budget --------------------------------------------------------------
     def budget_used(self, now: datetime | None = None) -> int:

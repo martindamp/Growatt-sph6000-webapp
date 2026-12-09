@@ -49,6 +49,10 @@ UI text, README and log messages are Danish; code and comments English.
   discovery `unique_id` `growatt_<key>` and the units (incl. lowercase "w"/"v"/"kwh") are
   copied from the old sph.json: Home Assistant entities/statistics hang on them, don't "fix".
   InfluxDB/Grafana from the old project were dropped on purpose (owner doesn't use them).
+- The poller in telemetry.py always runs: it reads every `LIVE_SECONDS` (2) for the page's
+  "Lige nu" (`/api/status` `live`, `live_updated`) and publishes to MQTT every
+  `TELEMETRY_SECONDS`. Live figures are decoded by `inverter.decode_live`, the same function
+  the controller's `read_live()` uses. The controller still reads on its own tick.
 - Transport choice: `MODBUS_HOST` empty → serial (`SERIAL_DEVICE`, `SERIAL_BAUDRATE`),
   `sim` → simulator, otherwise Modbus-TCP (mbusd, optional compose profile).
 
