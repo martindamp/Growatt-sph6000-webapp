@@ -131,3 +131,13 @@ def test_eloverblik_token_is_write_only(client):
     assert TOKEN not in str(client.get("/api/config").json())
     assert all(TOKEN not in e["message"] for e in client.get("/api/log").json())
     assert client.delete("/api/eloverblik/token").json()["configured"] is False
+
+
+def test_page_files_are_revalidated(client):
+    """After a deploy the browser must not mix an old app.js with a new index.html."""
+    for path in ("/", "/app.js", "/style.css"):
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+        assert r.headers.get("etag")
+    etag = client.get("/app.js").headers["etag"]
+    assert client.get("/app.js", headers={"If-None-Match": etag}).status_code == 304

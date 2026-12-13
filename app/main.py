@@ -329,5 +329,15 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
         await controller.tick()
         return {"ok": result.ok, "message": result.message}
 
+    @app.middleware("http")
+    async def revalidate_page(request: Request, call_next):
+        """The page must always match the server: without this, browsers keep an old app.js
+        next to a new index.html after a deploy, and the settings form comes up empty.
+        no-cache still allows a cheap 304 via the ETag StaticFiles sends."""
+        response = await call_next(request)
+        if not request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app

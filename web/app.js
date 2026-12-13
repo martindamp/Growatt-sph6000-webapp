@@ -505,8 +505,10 @@ function fillForm(cfg) {
   config = cfg;
   fillCompanies(cfg);
   const f = $("#cfg-form");
-  for (const k of ["price_auto", "price_suggest_only"]) f.elements[k].checked = cfg[k];
-  for (const k of [...NUMS, ...OPTIONAL]) f.elements[k].value = cfg[k] ?? "";
+  // Skip a field the page doesn't have rather than stop: one missing field must not
+  // leave every field after it empty.
+  for (const k of ["price_auto", "price_suggest_only"]) if (f.elements[k]) f.elements[k].checked = cfg[k];
+  for (const k of [...NUMS, ...OPTIONAL]) if (f.elements[k]) f.elements[k].value = cfg[k] ?? "";
   $("#windows").replaceChildren(...cfg.windows.map(windowRow));
   $("#planes").replaceChildren(...cfg.planes.map(planeRow));
 }
