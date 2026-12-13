@@ -141,7 +141,7 @@ def fuse_overload(live: dict | None, cfg: UserConfig, charging: bool) -> bool:
     limit = cfg.max_grid_import_kw * 1000
     if charging:
         return live.get("grid_import_w", 0) > limit
-    expected = live.get("load_w", 0) - live.get("pv_w", 0) + cfg.battery_power_kw * 1000
+    expected = live.get("load_w", 0) - live.get("pv_w", 0) + cfg.charge_power_kw * 1000
     return expected > limit
 
 
@@ -400,7 +400,8 @@ class Controller:
         horizon = build_horizon(now, cfg, self.tz, self.prices.by_hour(), self.solar.kwh,
                                 load_p, pv_p, days,
                                 buy=lambda t, spot: self.tariffs.buy_price(t, spot, cfg))
-        bat = Battery(cfg.battery_kwh, cfg.battery_power_kw, cfg.reserve_soc, cfg.charge_stop_soc)
+        bat = Battery(cfg.battery_kwh, cfg.charge_power_kw, cfg.discharge_power_kw,
+                      cfg.reserve_soc, cfg.charge_stop_soc)
         planned = plan(horizon.hours, bat, soc, addon=cfg.buy_addon, min_gain=cfg.min_gain)
         self.plan = PlanResult(key, horizon, planned, soc)
         return self.plan

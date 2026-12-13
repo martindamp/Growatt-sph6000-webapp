@@ -103,7 +103,7 @@ def test_fuse_guard_stops_charging_even_manual():
 
 
 def test_fuse_overload_estimate():
-    c = cfg(max_grid_import_kw=13.0, battery_power_kw=4.0)
+    c = cfg(max_grid_import_kw=13.0, charge_power_kw=4.0)
     car_night = {"load_w": 11000, "pv_w": 0, "grid_import_w": 11000}
     assert fuse_overload(car_night, c, charging=False)          # 11 + 4 kW > 13 kW
     assert not fuse_overload({"load_w": 2000, "pv_w": 0}, c, charging=False)

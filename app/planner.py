@@ -56,7 +56,8 @@ class Hour:
 @dataclass(frozen=True)
 class Battery:
     capacity: float          # usable kWh
-    power: float             # max kW charge/discharge
+    charge_power: float      # max kW into the battery (solar or grid)
+    discharge_power: float   # max kW out of the battery
     reserve: float           # % never discharged below
     charge_stop: float       # % grid charging stops at
 
@@ -88,7 +89,7 @@ def simulate(hours: list[Hour], states: list[State], bat: Battery, soc0: float,
     cost = 0.0
     socs, gin, gout = [], [], []
     for h, s in zip(hours, states, strict=True):
-        p = bat.power  # kWh in one hour
+        p = bat.charge_power  # kWh in one hour
         imp = exp = 0.0
         if s is State.NORMAL:
             d = h.pv - h.load
@@ -97,7 +98,7 @@ def simulate(hours: list[Hour], states: list[State], bat: Battery, soc0: float,
                 e += ch * ETA
                 exp = d - ch
             else:
-                dis = min(-d, p, max(0.0, e - e_min) * ETA)
+                dis = min(-d, bat.discharge_power, max(0.0, e - e_min) * ETA)
                 e -= dis / ETA
                 imp = -d - dis
         else:

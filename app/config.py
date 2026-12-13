@@ -190,8 +190,10 @@ class UserConfig(BaseModel):
 
     # Battery and house
     battery_kwh: float = Field(7.5, gt=0, le=100)
-    # Max battery charge/discharge power. Check it during the first grid charge and adjust.
-    battery_power_kw: float = Field(4.0, gt=0, le=30)
+    # Max battery charge power (from solar and grid) and max discharge power. They differ on
+    # most inverters: check charging during the first grid charge, discharging at an evening peak.
+    charge_power_kw: float = Field(4.0, gt=0, le=30)
+    discharge_power_kw: float = Field(4.0, gt=0, le=30)
     # Used per hour until the app has learned your consumption (needs about 3 days of data).
     default_daily_kwh: float = Field(30, gt=0, le=200)
     # Main-fuse guard: no grid charging if it would take total grid import above this.
@@ -212,6 +214,12 @@ class UserConfig(BaseModel):
         # Before 0.3: `supplier_addon` in kr/kWh excl. VAT.
         if isinstance(data, dict) and "supplier_addon" in data and "supplier_ore" not in data:
             data = {**data, "supplier_ore": round(float(data.pop("supplier_addon") or 0) * 125, 2)}
+        # Before 0.4: one `battery_power_kw` for both directions.
+        if isinstance(data, dict) and "battery_power_kw" in data:
+            data = dict(data)
+            kw = data.pop("battery_power_kw")
+            data.setdefault("charge_power_kw", kw)
+            data.setdefault("discharge_power_kw", kw)
         return data
 
     @property

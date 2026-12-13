@@ -5,7 +5,7 @@ from app.inverter import State
 from app.planner import Battery, Hour, plan, simulate
 
 T0 = datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc)
-BAT = Battery(capacity=7.5, power=4.0, reserve=20, charge_stop=90)
+BAT = Battery(capacity=7.5, charge_power=4.0, discharge_power=4.0, reserve=20, charge_stop=90)
 
 # Winter-ish price curve: cheap night, morning peak, evening peak.
 WINTER = [1.2, 1.1, 1.0, 1.0, 1.1, 1.4, 2.0, 2.8, 2.6, 2.0, 1.8, 1.7,
@@ -139,3 +139,22 @@ def test_peak_tariff_moves_battery_use_to_the_tariff_peak():
     p = plan(hours, BAT, soc0=60, addon=0.5)
     assert {17, 18, 19, 20} <= set(idx(p, State.NORMAL))
     assert not set(idx(p, State.NORMAL)) & set(range(0, 6))
+
+
+def test_charge_and_discharge_power_are_separate():
+    from app.planner import simulate
+    slow_in = Battery(capacity=10, charge_power=2.0, discharge_power=5.0, reserve=0, charge_stop=100)
+    night = [Hour(start=T0 + timedelta(hours=i), price=1.0, pv=0.0, load=0.0) for i in range(1)]
+    sim = simulate(night, [State.CHARGE], slow_in, 0, 0.0)
+    assert abs(sim.grid_in[0] - 2.0) < 1e-9            # grid charge limited by charge power
+    peak = [Hour(start=T0, price=3.0, pv=0.0, load=6.0)]
+    sim = simulate(peak, [State.NORMAL], slow_in, 100, 0.0)
+    assert abs(sim.grid_in[0] - 1.0) < 1e-9            # battery covers 5 of 6 kWh
+
+
+def test_old_single_power_setting_is_migrated():
+    from app.config import UserConfig
+    c = UserConfig.model_validate({"battery_power_kw": 2.5})
+    assert c.charge_power_kw == 2.5 and c.discharge_power_kw == 2.5
+    c = UserConfig.model_validate({"battery_power_kw": 2.5, "discharge_power_kw": 4.0})
+    assert c.charge_power_kw == 2.5 and c.discharge_power_kw == 4.0
