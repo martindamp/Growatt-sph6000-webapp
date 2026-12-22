@@ -47,8 +47,9 @@ UI text, README and log messages are Danish; code and comments English.
 - One process owns the serial port. Controller and telemetry share ONE transport; its lock
   keeps the RTU bus single-master. Never open a second client on the port.
 - Telemetry (`app/telemetry.py`) only reads. Keys, topics `inverter/growattmqtt/<key>`,
-  discovery `unique_id` `growatt_<key>` and the units (incl. lowercase "w"/"v"/"kwh") are
-  copied from the old sph.json: Home Assistant entities/statistics hang on them, don't "fix".
+  discovery `unique_id` `growatt_<key>` are copied from the old sph.json: Home Assistant
+  entities/statistics hang on them. Units must be HA's spellings (W, V, kWh): HA 2026 rejects
+  the old lowercase "w"/"v"/"kwh" and the sensors go unavailable.
   InfluxDB/Grafana from the old project were dropped on purpose (owner doesn't use them).
 - The poller in telemetry.py always runs: it reads every `LIVE_SECONDS` (2) for the page's
   "Lige nu" (`/api/status` `live`, `live_updated`) and publishes to MQTT every

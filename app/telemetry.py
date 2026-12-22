@@ -49,23 +49,23 @@ class Metric:
 # (start, count) of the input-register blocks read each cycle.
 GROUPS: tuple[tuple[int, int], ...] = ((0, 100), (1000, 100))
 
-# Ported from mapping/sph.json, including its unit spellings ("w", "v", "kwh"): Home
-# Assistant has its entities and statistics under exactly these.
+# Ported from mapping/sph.json. Units are Home Assistant's spellings (W, V, kWh): HA 2026
+# rejects the old lowercase "w"/"v"/"kwh" for power/voltage/energy sensors.
 METRICS: tuple[Metric, ...] = (
-    Metric("Ppv", 1, 2, 0.1, "PV Power", "w", "power", "measurement"),
+    Metric("Ppv", 1, 2, 0.1, "PV Power", "W", "power", "measurement"),
     Metric("Fac", 37, 1, 0.01, "AC Frequency", "Hz", "frequency", "measurement"),
-    Metric("Vac", 38, 1, 0.1, "AC Voltage", "v", "voltage", "measurement"),
-    Metric("Pac", 35, 2, 0.1, "Inverter Power", "w", "power", "measurement"),
-    Metric("Ppv1", 5, 2, 0.1, "PV Power 1", "w", "power", "measurement"),
-    Metric("Ppv2", 9, 2, 0.1, "PV Power 2", "w", "power", "measurement"),
+    Metric("Vac", 38, 1, 0.1, "AC Voltage", "V", "voltage", "measurement"),
+    Metric("Pac", 35, 2, 0.1, "Inverter Power", "W", "power", "measurement"),
+    Metric("Ppv1", 5, 2, 0.1, "PV Power 1", "W", "power", "measurement"),
+    Metric("Ppv2", 9, 2, 0.1, "PV Power 2", "W", "power", "measurement"),
     Metric("EPVTotal", 91, 2, 0.1, "EPVTotal", "kWh", "energy", "total_increasing"),
     Metric("SOC", 1014, 1, 1, "State of Charge", "%", "battery", "measurement"),
-    Metric("Pactogrid", 1029, 2, 0.1, "AC to Grid", "w", "power", "measurement"),
-    Metric("Pactouser", 1021, 2, 0.1, "AC to User", "w", "power", "measurement"),
-    Metric("Pcharge", 1011, 2, 0.1, "Charging", "w", "power", "measurement"),
-    Metric("Plocalload", 1037, 2, 0.1, "Local Load", "w", "power", "measurement"),
-    Metric("Pdischarge", 1009, 2, 0.1, "Discharging", "w", "power", "measurement"),
-    Metric("EtoLocalload", 1062, 2, 0.1, "LocalLoadEnergyTotal", "kwh", "energy",
+    Metric("Pactogrid", 1029, 2, 0.1, "AC to Grid", "W", "power", "measurement"),
+    Metric("Pactouser", 1021, 2, 0.1, "AC to User", "W", "power", "measurement"),
+    Metric("Pcharge", 1011, 2, 0.1, "Charging", "W", "power", "measurement"),
+    Metric("Plocalload", 1037, 2, 0.1, "Local Load", "W", "power", "measurement"),
+    Metric("Pdischarge", 1009, 2, 0.1, "Discharging", "W", "power", "measurement"),
+    Metric("EtoLocalload", 1062, 2, 0.1, "LocalLoadEnergyTotal", "kWh", "energy",
            "total_increasing"),
     Metric("EChargeTotal", 1058, 2, 0.1, "EnergyChargeTotal", "kWh", "energy",
            "total_increasing"),
