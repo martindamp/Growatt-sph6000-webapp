@@ -67,7 +67,15 @@ Assistant discovery (retained) under `homeassistant/sensor/growatt_<navn>/config
 | | | | `EChargeTotal` | 1058–1059 | Opladet i alt (kWh) |
 | | | | `EtoLocalload` | 1062–1063 | Husforbrug i alt (kWh) |
 
-Navne, `unique_id` (`growatt_<navn>`) og enheder er de samme som i det gamle projekt, så Home
+Elpriserne sendes også til Home Assistant (retained på `inverter/growattmqtt/elpris`):
+
+- `sensor.elpris`: hele prisen for en købt kWh i denne time i kr inkl. moms, samme tal som planen
+  bruger. Attributterne `raw_today` og `raw_tomorrow` har alle timepriser, og `tomorrow_valid`
+  bliver sand, når morgendagens priser er kommet (ca. kl. 13). Kan vælges som
+  "entitet med aktuel pris" i energi-dashboardet.
+- `sensor.elpris_spot`: den rene spotpris uden moms, tariffer og afgift.
+
+Navne, `unique_id` (`growatt_<navn>`) og enheder på inverterens værdier er de samme som i det gamle projekt, så Home
 Assistant beholder sine entiteter og statistik. Registerkortet står i `app/telemetry.py`.
 Status for MQTT ses i `/api/status` under `telemetry`. Sæt `MQTT_HOST=` (tom) i `.env` for at
 slå det fra. InfluxDB/Grafana fra det gamle projekt er ikke taget med.

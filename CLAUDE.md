@@ -51,6 +51,8 @@ UI text, README and log messages are Danish; code and comments English.
   entities/statistics hang on them. Units must be HA's spellings (W, V, kWh): HA 2026 rejects
   the old lowercase "w"/"v"/"kwh" and the sensors go unavailable.
   InfluxDB/Grafana from the old project were dropped on purpose (owner doesn't use them).
+- Prices to HA (`app/price_mqtt.py`): `sensor.elpris` must equal `TariffService.buy_price`, the
+  planner's figure. It only publishes; the controller's tick does the fetching.
 - The poller in telemetry.py always runs: it reads every `LIVE_SECONDS` (2) for the page's
   "Lige nu" (`/api/status` `live`, `live_updated`) and publishes to MQTT every
   `TELEMETRY_SECONDS`. Live figures are decoded by `inverter.decode_live`, the same function

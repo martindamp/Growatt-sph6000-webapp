@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 from .config import TelemetrySettings
 from .inverter import decode_live
 from .modbus import ModbusError, Transport
+from .price_mqtt import discovery as price_discovery
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +163,8 @@ class MqttSink:
         log.info("Forbundet til MQTT %s:%s", self.host, self.port)
         for m in METRICS:
             client.publish(DISCOVERY_TOPIC.format(key=m.key), discovery_payload(m), retain=True)
+        for topic, payload in price_discovery().items():
+            client.publish(topic, payload, retain=True)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
         self.connected = False
@@ -179,6 +182,9 @@ class MqttSink:
             raise ConnectionError(f"ikke forbundet til MQTT {self.host}:{self.port}{why}")
         for key, value in fields.items():
             self._client.publish(STATE_TOPIC.format(key=key), str(value))
+
+    def publish(self, topic: str, payload: str, retain: bool = False) -> None:
+        self._client.publish(topic, payload, retain=retain)
 
     async def close(self) -> None:
         self._client.loop_stop()

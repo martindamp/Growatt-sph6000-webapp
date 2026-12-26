@@ -29,6 +29,7 @@ from .prices import PriceService
 from .scheduler import HOUR, Controller
 from .solar import SolarForecast
 from .store import Store
+from .price_mqtt import PricePublisher
 from .tariffs import VAT, TariffService
 from .telemetry import Telemetry
 
@@ -118,6 +119,8 @@ def create_app(settings: Settings | None = None, transport: Transport | None = N
         if telemetry.mqtt:
             store.log("info", f"Telemetri til MQTT {settings.telemetry.mqtt_host} hvert "
                       f"{telemetry.interval:g}. sekund")
+            tasks.append(asyncio.create_task(
+                PricePublisher(telemetry.mqtt, prices, tariffs, config).run()))
         tasks.append(asyncio.create_task(telemetry.run()))
         try:
             yield
